@@ -22,6 +22,7 @@ SQLite 是唯一业务事实源；``job_scraper/seen_jobs.json`` 只是兼容视
 from __future__ import annotations
 
 from contextlib import closing
+from datetime import date
 import hashlib
 import json
 import re
@@ -66,7 +67,10 @@ DISCOVERY_TO_PORTAL: dict[str, str | None] = {
     "freehire": None,
 }
 
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATE_RE = re.compile(
+    r"(\d{4})([-/.年])(\d{1,2})([-/.月])(\d{1,2})(日?)"
+    r"(?:[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?"
+)
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
@@ -86,9 +90,17 @@ def clean_text(value: Any) -> str:
 
 
 def parse_deadline(raw: Any) -> str:
-    """只接受可靠的 YYYY-MM-DD；其余保留原文、日期位留空（不猜截止时刻）。"""
-    text = clean_text(raw)
-    return text[:10] if _DATE_RE.match(text) else ""
+    """只接受明确的年月日，保留来源日历日期，不推断年份或截止时刻。"""
+    match = _DATE_RE.fullmatch(clean_text(raw))
+    if not match:
+        return ""
+    year, sep, month, sep2, day, suffix = match.groups()
+    if (sep == "年" and (sep2, suffix) != ("月", "日")) or (sep != "年" and (sep != sep2 or suffix)):
+        return ""
+    try:
+        return date(int(year), int(month), int(day)).isoformat()
+    except ValueError:
+        return ""
 
 
 # ---------------------------------------------------------------------------
@@ -424,7 +436,7 @@ def _merge_job_fields(conn: sqlite3.Connection, job_id: str, item: dict[str, Any
         if value and (row is None or value != (row[field] or "")):
             updates[field] = value
             changed = True
-            if field in {"title", "location", "company"}:
+            if field in {"title", "location", "company", "work_mode"}:
                 content_changed = True
     for field in _INT_FIELDS:
         value = item.get(field)
@@ -686,7 +698,7 @@ def commit_sync(run: dict[str, Any], items: list[dict[str, Any]], *,
 
 def _effective_state(job_row: sqlite3.Row, source_states: list[str]) -> str:
     """展示状态：可靠截止日期已过 → expired；其余看来源状态聚合。"""
-    deadline = job_row["deadline_date"] or ""
+    deadline = parse_deadline(job_row["deadline_date"])
     if deadline and deadline < today():
         return "expired"
     if source_states and all(s == "closed_by_source" for s in source_states):
@@ -773,15 +785,17 @@ def list_jobs(*, db_path: Path | None = None, query: str = "", location: str = "
         where.append("jobs.category LIKE ?")
         params.append(f"%{category}%")
     if work_mode:
-        where.append("jobs.work_mode LIKE ?")
-        params.append(f"%{work_mode}%")
+        where.append("resolved_mode(jobs.work_mode, jobs.title, jobs.location, jobs.jd_text) LIKE ?")
+        mode = {"remote": "可远程", "线上": "可远程", "hybrid": "混合办公",
+                "onsite": "现场办公", "on-site": "现场办公"}.get(work_mode.lower(), work_mode)
+        params.append(f"%{mode}%")
     if provider:
         where.append("EXISTS (SELECT 1 FROM job_sources js WHERE js.job_id = jobs.job_id AND js.provider = ?)")
         params.append(provider)
     if state:
         if state not in {"open", "closed", "expired"}:
             raise ValueError("不支持的岗位状态")
-        where.append("""CASE WHEN jobs.deadline_date<>'' AND jobs.deadline_date<? THEN 'expired'
+        where.append("""CASE WHEN valid_deadline(jobs.deadline_date)<>'' AND valid_deadline(jobs.deadline_date)<? THEN 'expired'
             WHEN EXISTS(SELECT 1 FROM job_sources js WHERE js.job_id=jobs.job_id)
              AND NOT EXISTS(SELECT 1 FROM job_sources js WHERE js.job_id=jobs.job_id AND js.source_state<>'closed_by_source')
             THEN 'closed' ELSE 'open' END = ?""")
@@ -810,6 +824,8 @@ def list_jobs(*, db_path: Path | None = None, query: str = "", location: str = "
         order = "ORDER BY jobs.first_seen_at DESC, jobs.job_id ASC"
 
     with (closing(_read_catalog(db_path)) if read_only else connect(db_path)) as conn:
+        conn.create_function("valid_deadline", 1, parse_deadline, deterministic=True)
+        conn.create_function("resolved_mode", 4, jd_fields.work_mode, deterministic=True)
         if sort == "employer":
             from .employers import priority_company
             conn.create_function("priority_company", 1, priority_company, deterministic=True)
@@ -862,10 +878,11 @@ def list_jobs(*, db_path: Path | None = None, query: str = "", location: str = "
 
 def _facets(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
     facets: dict[str, list[dict[str, Any]]] = {}
-    for field, table in (("location", "jobs"), ("category", "jobs"), ("work_mode", "jobs")):
+    for field in ("location", "category", "work_mode"):
+        expr = "resolved_mode(work_mode,title,location,jd_text)" if field == "work_mode" else field
         rows = conn.execute(
-            f"SELECT {field} AS value, COUNT(*) AS count FROM {table} "
-            "WHERE COALESCE({field}, '') != '' GROUP BY {field} ORDER BY count DESC LIMIT 30".format(field=field)
+            f"SELECT {expr} AS value, COUNT(*) AS count FROM jobs "
+            "GROUP BY value HAVING value <> '' ORDER BY count DESC LIMIT 30"
         ).fetchall()
         facets[field] = [{"value": r["value"], "count": r["count"]} for r in rows]
     providers = conn.execute(

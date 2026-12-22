@@ -262,7 +262,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             path, query = parsed.path, parse_qs(parsed.query)
             if path == "/api/health":
-                self._send(200, {"ok": True, "local_only": True, "public_mode": PUBLIC_MODE})
+                self._send(200, {"ok": True, "local_only": True, "public_mode": PUBLIC_MODE,
+                                 "app": "InternAgent", "frontend_port": getattr(self.server, "frontend_port", None)})
                 return
             if path == "/api/jobs" or path == "/api/jobs/facets":
                 if path == "/api/jobs/facets":
@@ -339,6 +340,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     query=(query.get("q") or [""])[0],
                     location=(query.get("location") or [""])[0],
                     provider=(query.get("provider") or [""])[0],
+                    work_mode=(query.get("work_mode") or [""])[0],
                     state=(query.get("state") or [""])[0],
                     sort=(query.get("sort") or ["recent"])[0],
                     page=int((query.get("page") or ["1"])[0] or 1),
@@ -583,10 +585,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send(500, {"error": f"本机数据操作失败: {e}"})
 
 
-def _wait_for_frontend(url: str, process, timeout_s: int = 90) -> bool:
+def _wait_for_frontend(url: str, process, timeout_s: int = 90, stop=None) -> bool:
     deadline = time.time() + timeout_s
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    while time.time() < deadline and process.poll() is None:
+    while time.time() < deadline and process.poll() is None and not (stop and stop.is_set()):
         try:
             with opener.open(url, timeout=3) as response:
                 return response.status == 200
@@ -596,7 +598,11 @@ def _wait_for_frontend(url: str, process, timeout_s: int = 90) -> bool:
 
 
 def run(api_port: int = 8765, frontend_port: int = 4173, *, api_only: bool = False,
-        open_browser: bool = True, prod: bool = False, real: bool = False) -> int:
+        open_browser: bool = True, prod: bool = False, real: bool = False, managed: bool = False) -> int:
+    from . import desktop
+    if not desktop.supported():
+        print(desktop.UNSUPPORTED)
+        return 2
     dashboard_dir = config.AUTOMATION_DIR / "dashboard"
     next_cli = dashboard_dir / "node_modules/next/dist/bin/next"
     node = shutil.which("node")
@@ -658,21 +664,36 @@ def run(api_port: int = 8765, frontend_port: int = 4173, *, api_only: bool = Fal
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     frontend_url = f"http://127.0.0.1:{frontend_port}/"
+    target = frontend_url + ("today?mode=real" if real else "")
+    stop = threading.Event()
+    if managed:
+        # 启动器关闭管道（包括意外退出）后只回收本次启动的服务。
+        def monitor():
+            try:
+                sys.stdin.readline()
+            finally:
+                stop.set()
+        threading.Thread(target=monitor, daemon=True).start()
     process = None
     try:
         process = subprocess.Popen(
             [node, str(next_cli), script, "--hostname", "127.0.0.1", "--port", str(frontend_port)],
-            cwd=dashboard_dir,
+            cwd=dashboard_dir, stdin=subprocess.DEVNULL if managed else None,
             env={**os.environ, "NEXT_PUBLIC_API_BASE": f"http://127.0.0.1:{api_port}",
                  "NEXT_TELEMETRY_DISABLED": "1"},
         )
-        if not _wait_for_frontend(frontend_url, process):
+        if not _wait_for_frontend(target, process, stop=stop):
+            if stop.is_set():
+                return 0
             print("网页启动失败或超时，请查看上方前端输出")
             return 3
-        target = frontend_url + ("today?mode=real" if real else "")
         print(f"InternAgent 已启动 {target}", flush=True)
         if open_browser:
             webbrowser.open(target)
+        if managed:
+            while process.poll() is None:
+                if stop.wait(0.3):
+                    return 0
         return process.wait()
     except KeyboardInterrupt:
         return 0
@@ -680,7 +701,16 @@ def run(api_port: int = 8765, frontend_port: int = 4173, *, api_only: bool = Fal
         server.shutdown()
         server.server_close()
         if process is not None and process.poll() is None:
-            process.terminate()
+            if os.name == "nt" and not prod:
+                # Windows 上仅 terminate 父进程会留下 Next dev 的监听子进程。
+                try:
+                    subprocess.run([os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe"),
+                                    "/PID", str(process.pid), "/T", "/F"],
+                                   capture_output=True, timeout=8)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if process.poll() is None:
+                process.terminate()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -695,10 +725,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-only", action="store_true")
     parser.add_argument("--prod", action="store_true", help="启动生产构建（先运行 npm run build）")
     parser.add_argument("--real", action="store_true", help="在浏览器中打开本机真实模式")
+    parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args(argv)
     return run(args.api_port, args.frontend_port, api_only=args.api_only,
-               open_browser=not args.no_open, prod=args.prod, real=args.real)
+               open_browser=not args.no_open, prod=args.prod, real=args.real, managed=args.managed)
 
 
 if __name__ == "__main__":

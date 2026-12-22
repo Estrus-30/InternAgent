@@ -13,6 +13,7 @@ import { JobCard } from "@/app/components/job-card";
 import { useQueryParams } from "@/app/lib/use-query";
 import { api } from "@/app/lib/api";
 import type { PublicJob } from "@/app/lib/types";
+import { filterByMode, WorkModeBadge, WorkModeFilter } from "@/app/components/work-mode";
 import { filterByRoute, RouteBadge, RouteFilter } from "@/app/components/application-route";
 import { Card, DemoBadge, EmptyState, Sheet, Skeleton } from "@/app/components/ui";
 
@@ -30,6 +31,7 @@ export default function JobsPage() {
   const city = params.get("city") ?? "";
   const empType = params.get("type") ?? "全部";
   const favOnly = params.get("fav") === "1";
+  const mode = params.get("work") ?? "";
   const route = params.get("route") ?? "";
   const q = urlQ;
   const setQ = (value: string) => pushUrl({ q: value || null });
@@ -53,7 +55,8 @@ export default function JobsPage() {
   // ---- 真实模式数据（乱序保护；统一 API 客户端，含 NEXT_PUBLIC_API_BASE）----
   const [realJobs, setRealJobs] = useState<PublicJob[] | null>(null);
   const [cityOptions, setCityOptions] = useState<string[]>([]);
-  const shown = filterByRoute(realJobs ?? [], route);
+  const routed = filterByRoute(realJobs ?? [], route);
+  const shown = filterByMode(routed, mode);
   const [realError, setRealError] = useState("");
   const [realLoading, setRealLoading] = useState(false);
   const requestId = useRef(0);
@@ -80,7 +83,7 @@ export default function JobsPage() {
       .finally(() => { if (id === requestId.current) setRealLoading(false); });
   }, [q, city, favOnly, demo.mode]);
 
-  const demoJobs = useMemo(() => {
+  const demoMatches = useMemo(() => {
     let list = DEMO_JOBS;
     if (favOnly) list = list.filter((job) => demo.state.favorites.includes(job.id));
     return list.filter((job) => {
@@ -96,6 +99,7 @@ export default function JobsPage() {
     });
   }, [q, city, empType, moreSalary, moreDays, favOnly, demo.state.favorites]);
 
+  const demoJobs = filterByMode(demoMatches, mode);
   const cities = demo.mode === "demo"
     ? Array.from(new Set(DEMO_JOBS.map((j) => j.location)))
     : Array.from(new Set([...cityOptions, city].filter(Boolean)));
@@ -142,6 +146,8 @@ export default function JobsPage() {
               ♥ 收藏 · {demo.state.favorites.length}
             </button>
           )}
+          <WorkModeFilter jobs={demo.mode === "real" ? routed : demoMatches} value={mode}
+            onChange={value => pushUrl({ work: value || null })} />
           {demo.mode === "real" && <RouteFilter jobs={realJobs ?? []} value={route}
             onChange={value => pushUrl({ route: value || null })} />}
           {demo.mode === "real" && <button className={favOnly ? "btn btn-primary" : "btn btn-secondary"}
@@ -161,8 +167,8 @@ export default function JobsPage() {
       {demo.mode === "real" && !realLoading && !realError && realJobs !== null && (
         shown.length === 0 ? (
           <div className="card"><EmptyState icon="🔎" title="没有匹配的岗位"
-            actions={<button className="btn btn-secondary" onClick={() => { setSearchDraft(""); pushUrl({ q: null, city: null, fav: null, route: null }); }}>清除筛选</button>}>
-            换个关键词，或先清除筛选条件。</EmptyState></div>
+            actions={<button className="btn btn-secondary" onClick={() => { setSearchDraft(""); pushUrl({ q: null, city: null, fav: null, route: null, work: null }); }}>清除筛选</button>}>
+            {mode ? "当前结果中没有明确符合该办公方式的岗位。再次点击筛选按钮可取消。" : "换个关键词，或先清除筛选条件。"}</EmptyState></div>
         ) : (
           <div style={{ display: "grid", gap: 12 }}>
             {shown.map((job) => (
@@ -178,7 +184,7 @@ export default function JobsPage() {
                   </div>
                 </div>
                 <div className="tiny" style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <RouteBadge route={job.application_route} /> {job.first_seen_at?.slice(0, 10) || ""}
+                  <WorkModeBadge job={job} /> <RouteBadge route={job.application_route} /> {job.first_seen_at?.slice(0, 10) || ""}
                 </div>
               </Card>
             ))}
@@ -192,7 +198,7 @@ export default function JobsPage() {
             <EmptyState icon={favOnly ? "♥" : "🔎"} title={favOnly ? "还没有收藏的岗位" : "没有匹配的岗位"}
               actions={favOnly
                 ? <button className="btn btn-secondary" onClick={() => setFavOnly(false)}>浏览全部岗位</button>
-                : <button className="btn btn-secondary" onClick={() => { setSearchDraft(""); setMoreSalary(false); setMoreDays(false); pushUrl({ q: null, city: null, type: null }); }}>清除筛选</button>}>
+                : <button className="btn btn-secondary" onClick={() => { setSearchDraft(""); setMoreSalary(false); setMoreDays(false); pushUrl({ q: null, city: null, type: null, work: null }); }}>清除筛选</button>}>
               {favOnly ? "在岗位卡片上点 ♥ 即可收藏；收藏不代表准备或投递。" : "换个关键词，或先清除筛选条件。"}
             </EmptyState>
           </div>
@@ -210,7 +216,7 @@ export default function JobsPage() {
           <span>只看公布了薪资的岗位</span></label>
         <label className="check-row"><input type="checkbox" checked={moreDays} onChange={(e) => setMoreDays(e.target.checked)} />
           <span>每周到岗 4 天以上</span></label>
-        <p className="tiny">来源与办公方式筛选、更多排序将在后续版本提供。</p>
+        <p className="tiny">远程实习和混合办公可在列表上方分别筛选。</p>
       </Sheet>
     </main>
   );

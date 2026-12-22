@@ -56,7 +56,7 @@ def validate_settings(data):
         raise ValueError("发现配置必须是 JSON 对象")
     optional = dict(min_daily_salary=None, days_per_week=None, months=None, available_from=None,
                     preferred_industries=[], preferred_companies=[], exclude_companies=[],
-                    exclude_keywords=[], daily_at=None, web_sources=[])
+                    exclude_keywords=[], daily_at=None, web_sources=[], nationwide_remote=False)
     if data.keys() - optional.keys() - {"keywords", "cities", "sources", "companies", "limit", "detail_limit"}:
         raise ValueError("发现配置含不支持的字段，请先核对文件")
     data = {**optional, **data}
@@ -80,6 +80,8 @@ def validate_settings(data):
         raise ValueError("未知的公开搜索来源")
     if set(data["sources"]) - PORTALS.keys():
         raise ValueError("发现来源仅支持 shixiseng、tencent 和 company，BOSS 线索单独处理")
+    if type(data["nationwide_remote"]) is not bool:
+        raise ValueError("全国远程补搜必须为开关")
     if len(data["keywords"]) * len(data["cities"]) > 8:
         raise ValueError("单轮最多 8 组城市与关键词")
     if any(not re.fullmatch("[a-z0-9_-]+", c) for c in data["companies"]):
@@ -136,12 +138,16 @@ def find_bun():
     found = shutil.which("bun")
     if found:
         return found
-    local = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local")
-    for exe in [Path.home() / ".bun/bin/bun.exe", *(local / "Microsoft/WinGet/Packages").glob(
-            "Oven-sh.Bun_*/bun-windows-x64/bun.exe")]:
-        if exe.is_file():
+    if os.name == "nt":
+        local = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        candidates = [Path.home() / ".bun/bin/bun.exe", *(local / "Microsoft/WinGet/Packages").glob(
+            "Oven-sh.Bun_*/bun-windows-x64/bun.exe")]
+    else:
+        candidates = [Path.home() / ".bun/bin/bun", Path("/opt/homebrew/bin/bun"), Path("/usr/local/bin/bun")]
+    for exe in candidates:
+        if exe.is_file() and os.access(exe, os.X_OK):
             return str(exe)
-    raise RuntimeError("未找到 Bun，可设置 OH_BUN 指向 bun.exe")
+    raise RuntimeError("未找到 Bun，可设置 OH_BUN 指向 Bun 可执行文件")
 
 
 def fetch(source, *args):
@@ -150,7 +156,7 @@ def fetch(source, *args):
         if company in campus.BOARDS:
             if args[0] == "detail":
                 return campus.request(find_bun(), "detail", company, args[1], args[2])
-            city = args[args.index("-l") + 1].removesuffix("市")
+            city = args[args.index("-l") + 1].removesuffix("市") if "-l" in args else "China"
             keyword = args[args.index("-q") + 1]
             # 实习专栏的职位标题经常省略“实习生”，服务端先按岗位方向查找。
             role = re.sub(r"实习生?$", "", keyword).strip()
@@ -178,7 +184,8 @@ def existing():
     if config.APPLICATION_DB.is_file():
         uri = config.APPLICATION_DB.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
-            ids.update(row[0] for row in db.execute("SELECT job_id FROM job_sources"))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_sources'").fetchone():
+                ids.update(row[0] for row in db.execute("SELECT job_id FROM job_sources"))
     if config.TRACKER_CSV.is_file():
         with config.TRACKER_CSV.open(encoding="utf-8-sig", newline="") as f:
             for row in csv.DictReader(f):
@@ -216,12 +223,24 @@ def boss_index(results, opts):
 
 def closed_by_source(row):
     """只采信明确的关闭状态或整行下线提示。访问失败、没有 JD 都不能证明停招。"""
-    if row.get("source_state") == "closed_by_source" or row.get("isOpen") is False:
+    if (row.get("source_state") == "closed_by_source" or row.get("isOpen") is False
+            or row.get("isClosed") is True or row.get("closed") is True):
         return True
-    message = str(row.get("description") or "").strip()
+    message = str(row.get("description") or row.get("jd") or "").strip()
     return bool(re.fullmatch(
-        r"(?:(?:该|此|本)?(?:职位|岗位|招聘)(?:已下线|已关闭|已停招|已结束|已停止招聘)|"
-        r"(?:this )?(?:job|position) is (?:closed|no longer available))[。.!！]?", message, re.I))
+        r"(?:(?:该|此|本)?(?:职位|岗位|招聘)(?:已下线|已关闭|已停招|已结束|已停止招聘|已过期|已停止投递|已招满)|"
+        r"(?:this )?(?:job|position|posting) (?:is |has been )"
+        r"(?:closed|no longer available|no longer accepting applications|removed|filled))[。.!！]?", message, re.I))
+
+
+def domestic_location(location):
+    """国际来源需有中国地点线索；仅写 Remote 的全球职位不能推定可在国内实习。"""
+    if re.search(r"海外|境外|新加坡|美国|日本|韩国|英国|加拿大|澳大利亚|马来西亚|泰国|越南|印尼|欧洲|印度|德国|法国"
+                 r"|\b(?:us|usa|uk|canada|singapore|india|japan|europe|australia)\b", location, re.I):
+        return False
+    return bool(re.search(r"中国|全国|不限地点|地点不限|远程|线上|居家|[\u4e00-\u9fff]{2,}(?:市|省|区)|\b(?:china|prc|chn)\b", location, re.I)
+                or any(city in location or campus.contains_term(location, alias) for city, alias in campus.CITIES.items())
+                or re.fullmatch(r"[\u4e00-\u9fff]{2,7}", location))
 
 
 def classify(source, row, keyword, city):
@@ -240,7 +259,11 @@ def classify(source, row, keyword, city):
     if re.search(r"社招|非实习|资深|高级|总监|经理级|专家|全职(?!实习)|\b(?:senior|principal|director|staff engineer|non[- ]?intern(?:ship)?)\b", checked_title, re.I):
         return None
     internship = verified or source == "shixiseng" or bool(re.search(r"实习|(?<![a-z])intern(?:ship)?(?![a-z])", title, re.I))
-    if not campus.matches(title, location, keyword, city, internship=internship):
+    if city is None:
+        # 补搜只放宽城市，仍要求实习身份、职位方向和国内范围。远程证据在补齐 JD 后核验。
+        if mixed or not internship or not campus.title_match(title, keyword, internship) or not domestic_location(location):
+            return None
+    elif not campus.matches(title, location, keyword, city, internship=internship):
         return None
     if mixed:
         internship = False  # 兼招岗位进入待核实区
@@ -250,8 +273,10 @@ def classify(source, row, keyword, city):
     })
     return {**item, "internship": internship, "fit": "unknown", "date": row.get("date"),
             "match_reason": campus.title_match(title, keyword, internship),
-            "closed": closed_by_source(row),
+            "closed": closed_by_source(row), "explicit_open": row.get("isOpen") is True,
+            "jd_source": "list" if row.get("description") else "missing",
             **{k: row[k] for k in ("industry", "degree", "daysPerWeek", "months") if row.get(k) is not None},
+            "work_mode": row.get("work_mode") or row.get("workMode") or "",
             "salary": row.get("salary"), "jd": row.get("description") or "", "deadline": row.get("deadline")}
 
 
@@ -261,18 +286,75 @@ def enrich(item, read):
     if str(detail.get("id")) != item["source_job_id"]:
         raise ValueError("岗位详情 ID 不一致")
     item["closed"] = closed_by_source(detail)
-    item["jd"] = "\n".join(filter(None, (detail.get("introduction"), detail.get("description"))))
+    item["jd"] = "\n".join(filter(None, (detail.get("introduction"), detail.get("description")))).strip()
+    item["jd_source"] = "detail" if item["jd"] else "missing"
+    if item["jd"]:
+        item["checked_on"] = job_catalog.today()
+    item["work_mode"] = detail.get("work_mode") or detail.get("workMode") or item.get("work_mode", "")
     for key in ("salary", "degree", "daysPerWeek", "months", "deadline", "industry"):
-        if detail.get(key) is not None:
+        if detail.get(key) not in (None, "", 0):
+            if key == "deadline" and not job_catalog.parse_deadline(detail[key]) and job_catalog.parse_deadline(item.get(key)):
+                continue
             item[key] = detail[key]
 
 
+_JD_DEADLINE = re.compile(
+    r"(?:报名|申请|投递|招聘|网申)(?:截止|截至)(?:时间|日期|日)?|(?:application|applications) deadline",
+    re.I,
+)
+
+
+def supplement_deadline(item):
+    """仅从有明确标签且唯一的日期补充；面试、入职时间不作截止日期。"""
+    if item.get("deadline"):
+        return
+    text = str(item.get("jd") or "")[:100000]
+    dates = set()
+    for label in _JD_DEADLINE.finditer(text):
+        if re.search(r"原定|原计划|往年|去年|上次|举例|例如", text[max(0, label.start()-10):label.start()]):
+            continue
+        tail = text[label.end():label.end()+120]
+        match = re.match(r"[ \t:：为至到]*([0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?)(?!\d)",
+                         tail)
+        if not match or not (day := job_catalog.parse_deadline(match[1])):
+            return
+        if re.match(r"\s*(?:至|到|或|[-–—~])\s*\d", tail[match.end():]):
+            return
+        dates.add(day)
+    if len(dates) == 1:
+        item["deadline"] = dates.pop()
+        item["deadline_from_jd"] = True
+
+
+def deadline_days(item):
+    day = job_catalog.parse_deadline(item.get("deadline"))
+    return (date.fromisoformat(day) - date.fromisoformat(job_catalog.today())).days if day else None
+
+
 def expired(item):
-    deadline = job_catalog.parse_deadline(item.get("deadline"))
-    try:
-        return bool(deadline and date.fromisoformat(deadline) < date.fromisoformat(job_catalog.today()))
-    except ValueError:
-        return False
+    days = deadline_days(item)
+    return days is not None and days < 0
+
+
+def deadline_note(item):
+    days = deadline_days(item)
+    if days is None:
+        return "截止日期待核实" if item.get("deadline") else ""
+    if 0 <= days <= 3:
+        return "今天截止" if not days else f"{days} 天后截止"
+    return ""
+
+
+def annotate(job):
+    job["days_left"] = deadline_days(job)
+    job["missing_fields"] = [label for key, label in (
+        ("jd", "岗位描述"), ("salary", "薪资"), ("degree", "学历"),
+        ("daysPerWeek", "每周出勤"), ("months", "实习时长")) if not job.get(key)]
+    checks = [s for s in job.get("checks", []) if s not in
+              ("截止日期待核实", "今天截止", "1 天后截止", "2 天后截止", "3 天后截止")]
+    if note := deadline_note(job):
+        checks.append(note)
+    job["checks"] = checks
 
 
 def preference_check(item, opts):
@@ -287,14 +369,8 @@ def preference_check(item, opts):
     notes, highlights = [], []
     if item.get("inferred_fields"):
         notes.append("从 JD 提取" + "、".join(item["inferred_fields"]) + "，请核对原文")
-    deadline = job_catalog.parse_deadline(item.get("deadline"))
-    if deadline:
-        try:
-            days = (date.fromisoformat(deadline) - date.fromisoformat(job_catalog.today())).days
-            if 0 <= days <= 3:
-                notes.append("今天截止" if not days else f"{days} 天后截止")
-        except ValueError:
-            notes.append("截止日期待核实")
+    if item.get("deadline_from_jd"):
+        notes.append("截止日期来自 JD，请核对原文")
     if minimum := opts.get("min_daily_salary"):
         salary = re.fullmatch(r"(\d{1,6})(?:[-~至–](\d{1,6}))?元?/(?:天|日)", re.sub(r"\s+", "", str(item.get("salary"))))
         if not salary:
@@ -332,6 +408,16 @@ def preference_check(item, opts):
     return None
 
 
+def catalog_missing_jd(known):
+    """只给本地确实缺少描述的岗位安排补查，跟踪过的申请不重新访问。"""
+    if not known or not config.APPLICATION_DB.is_file():
+        return set()
+    with closing(sqlite3.connect(config.APPLICATION_DB.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone():
+            return set()
+        return {r[0] for r in db.execute("SELECT job_id FROM jobs WHERE trim(jd_text)=''")}
+
+
 def complete_saved(candidates, known):
     """只读补齐本轮命中的已入库岗位，避免重复请求或用缓存覆盖新信息。"""
     ids = known.intersection(candidates)
@@ -343,15 +429,19 @@ def complete_saved(candidates, known):
         db.row_factory = sqlite3.Row
         for key in ids:
             row = db.execute(
-                """SELECT jd_text AS jd, salary_raw AS salary, days_per_week AS daysPerWeek, degree, months,
-                   COALESCE(NULLIF(deadline_date, ''), deadline_raw) AS deadline, source_state
-                   FROM jobs JOIN job_sources USING(job_id) WHERE job_id=?""", (key,)).fetchone()
+                """SELECT jd_text AS jd, work_mode, salary_raw AS salary, days_per_week AS daysPerWeek, degree, months,
+                   COALESCE(NULLIF(deadline_date, ''), deadline_raw) AS deadline,
+                   NOT EXISTS (SELECT 1 FROM job_sources s WHERE s.job_id=jobs.job_id
+                               AND COALESCE(s.source_state, '') NOT IN ('closed_by_source', 'expired')) AS all_closed
+                   FROM jobs WHERE job_id=?""", (key,)).fetchone()
             if row:
                 item = candidates[key]
-                for name in ("jd", "salary", "daysPerWeek", "degree", "months", "deadline"):
+                for name in ("jd", "work_mode", "salary", "daysPerWeek", "degree", "months", "deadline"):
                     if item.get(name) in (None, "") and row[name]:
                         item[name] = row[name]
-                if row["source_state"] in {"closed_by_source", "expired"}:
+                        if name == "jd":
+                            item["jd_source"] = "catalog"
+                if row["all_closed"] and not item.get("explicit_open"):
                     item["closed"] = True
 
 
@@ -366,11 +456,13 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
     read = read or fetch
     pause = pause or time.sleep
     known, tracked = existing()
+    missing_jd = catalog_missing_jd(known) if opts["detail_limit"] else set()
     candidates, runs = {}, []
     cached = history.get("cache", {}).copy()
     seen = set(history.get("seen", []))
     sources = [(s, c) for s in opts["sources"] for c in (opts["companies"] if s == "company" else [""])]
-    pending = deque()
+    nationwide = opts.get("nationwide_remote", False)
+    pending, remote_pending = deque(), deque()
     budget = opts["detail_limit"]
     for source, company in sources:
         label = COMPANY_NAMES.get(company, company) or PORTALS[source]
@@ -382,11 +474,25 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
         runs.append(run)
         batches = {}
         stopped = False
+        # 先完成原有城市搜索。相同公司列表可重复用于筛选，不重复请求。
+        searches = [(word, opts["cities"]) for word in opts["keywords"]]
+        if nationwide:
+            if board.get("mode") == "research":
+                run["notes"].append("只支持指定城市，未做全国补搜")
+            else:
+                searches.extend((word, [None]) for word in opts["keywords"])
         try:
-            for keyword in opts["keywords"]:
-                for city in opts["cities"]:
-                    progress(f"搜索 {label} · {city} · {keyword}")
-                    args = ["search", "-q", keyword, "-l", city, "--limit", str(opts["limit"])]
+            for keyword, cities in searches:
+                for city in cities:
+                    extra = city is None
+                    progress(f"搜索 {label} · {city or '全国远程'} · {keyword}")
+                    term = keyword
+                    if extra and source == "shixiseng" and not re.search(r"远程|线上|居家", term):
+                        term += " 远程"
+                    args = ["search", "-q", term]
+                    if not extra:
+                        args.extend(["-l", city])
+                    args.extend(["--limit", str(opts["limit"])])
                     if company:
                         args.extend(["--companies", company, "--max-pages", "3"])
                     # 国内官网按关键词取列表，外企按城市取实习列表，同一轮复用相同请求。
@@ -424,7 +530,8 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
                             continue
                         key = item["job_id"]
                         if key not in candidates:
-                            item["city_rank"] = opts["cities"].index(city)
+                            item["remote_extra"] = extra
+                            item["city_rank"] = len(opts["cities"]) if extra else opts["cities"].index(city)
                             item["tracked"] = item["url"] in tracked
                             item["known"] = key in known or item["tracked"]
                             item["first"] = not item["known"] and key not in seen
@@ -432,7 +539,13 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
                         else:
                             if item["match_reason"].startswith("标题"):
                                 candidates[key]["match_reason"] = item["match_reason"]
-                            candidates[key]["city_rank"] = min(candidates[key]["city_rank"], opts["cities"].index(city))
+                            if not extra:
+                                candidates[key]["city_rank"] = min(candidates[key]["city_rank"], opts["cities"].index(city))
+                            for field in ("jd", "work_mode", "degree", "months", "daysPerWeek", "salary", "deadline"):
+                                if not candidates[key].get(field) and item.get(field):
+                                    candidates[key][field] = item[field]
+                                    if field == "jd":
+                                        candidates[key]["jd_source"] = "list"
                             if item["closed"]:
                                 candidates[key]["closed"] = True
                     if meta.get("stopped"):
@@ -449,7 +562,7 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
             "workday", "hotjob", "moka_page", "research", "huawei_page"
         }:
             continue
-        queue = []
+        queue, remote_queue = [], []
         for key, item in candidates.items():
             if item["provider"] != source or (company and item["tenant"] != company):
                 continue
@@ -459,9 +572,16 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
             if not item["internship"] or item["jd"]:
                 continue
             prev = cached.get(key)
+            if prev and prev.get("closed"):
+                if (prev.get("checked_on") == job_catalog.today() and prev.get("date") == item["date"]
+                        and not item["explicit_open"] and not item["deadline"]):
+                    item["closed"] = True
+                    continue
+                cached.pop(key, None)
+                prev = None
             if prev:
                 try:
-                    age = (date.today() - date.fromisoformat(prev.get("checked_on", ""))).days
+                    age = (date.fromisoformat(job_catalog.today()) - date.fromisoformat(prev.get("checked_on", ""))).days
                 except (TypeError, ValueError):
                     age = -1
                 if not 0 <= age < (7 if item["date"] else 1):
@@ -471,19 +591,39 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
                 item["deadline"] = prev["deadline"]
             elif prev and prev.get("date") == item["date"] and not expired(prev):
                 # 只补空字段，避免用旧缓存覆盖官网刚更新的截止日期和薪资。
-                for field, value in prev.items():
-                    if field != "checked_on" and item.get(field) in (None, ""):
-                        item[field] = value
-            elif not item["known"] and not preference_check(item, opts):
+                for field in ("jd", "salary", "deadline", "degree", "daysPerWeek", "months", "industry", "work_mode"):
+                    if item.get(field) in (None, "") and prev.get(field):
+                        item[field] = prev[field]
+                if item.get("jd"):
+                    item["jd_source"] = "cache"
+                    item["checked_on"] = prev["checked_on"]
+            elif (not item["tracked"] and (not item["known"] or key in missing_jd)
+                  and not preference_check(item, opts)):
                 cached.pop(key, None)
-                queue.append(item)
+                if item["remote_extra"]:
+                    remote_queue.append(item)
+                else:
+                    queue.append(item)
+        if remote_queue:
+            # 明示远程的列表优先查证，避免补查额度耗在无关岗位上。
+            def priority(job):
+                mode = jd_fields.work_mode(job["work_mode"], job["title"], job["location"], "")
+                return (mode != "可远程", not job["first"], job["location"] != "全国")
+            remote_pending.append((run, deque(sorted(remote_queue, key=priority))))
         if queue:
             queue.sort(key=lambda item: (not item["first"], item["city_rank"], item["match_reason"].startswith("同义词")))
             pending.append((run, deque(queue)))
 
     # 按来源轮流补一次详情，失败的来源本轮不再发请求。缓存命中不消耗预算。
-    while pending and budget:
-        run, queue = pending.popleft()
+    # 两类候选轮流共享原有额度。仅剩一次时优先意向城市。
+    remote_turn = False
+    blocked = set()
+    while (pending or remote_pending) and budget:
+        lane = remote_pending if remote_pending and (remote_turn or not pending) else pending
+        run, queue = lane.popleft()
+        if (queue[0]["provider"], queue[0]["tenant"]) in blocked:
+            continue
+        remote_turn = lane is pending
         item = queue.popleft()
         budget -= 1
         run["details"] += 1
@@ -491,26 +631,39 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
         try:
             pause(1)
             enrich(item, read)
-            if expired(item):
+            if item["closed"]:
+                cached[item["job_id"]] = {"date": item["date"], "closed": True}
+            elif expired(item):
                 cached[item["job_id"]] = {"date": item["date"], "deadline": item["deadline"]}
             elif item["jd"] and not item["closed"]:
                 cached[item["job_id"]] = {k: item[k] for k in (
-                    "date", "jd", "salary", "deadline", "degree", "daysPerWeek", "months", "industry") if k in item}
+                    "date", "jd", "salary", "deadline", "degree", "daysPerWeek", "months", "industry", "work_mode") if k in item}
             if item["job_id"] in cached:
-                cached[item["job_id"]]["checked_on"] = date.today().isoformat()
+                cached[item["job_id"]]["checked_on"] = job_catalog.today()
             if queue:
-                pending.append((run, queue))
+                lane.append((run, queue))
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, TypeError, AttributeError) as exc:
+            item["jd_source"] = "failed"
+            blocked.add((item["provider"], item["tenant"]))
             run["status"] = "partial"
             run["notes"].append(str(exc) if isinstance(exc, RuntimeError) else f"详情中止（{type(exc).__name__}）")
 
     complete_saved(candidates, known)
     for item in candidates.values():
+        item["source_work_mode"] = item.get("work_mode", "")
         jd_fields.supplement(item, item["jd"])
+        supplement_deadline(item)
+        if item["remote_extra"] and not jd_fields.remote_eligible(item):
+            item["remote_excluded"] = True
     for run, (source, company) in zip(runs, sources):
         run["notes"] = list(dict.fromkeys(run["notes"]))
         current = [j for j in candidates.values() if j["provider"] == source and
                    (not company or j["tenant"] == company) and not expired(j) and not j["closed"]]
+        if nationwide:
+            unchecked = sum(j.get("remote_excluded", False) and not j["jd"] and not j["work_mode"] for j in current)
+            if unchecked:
+                run["notes"].append(f"全国补搜 {unchecked} 条缺少详情，未确认远程")
+            current = [j for j in current if not j.get("remote_excluded")]
         run["candidates"] = len(current)
         run["with_jd"] = sum(bool(j["jd"]) for j in current)
 
@@ -520,14 +673,20 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
             filtered["来源已关闭"] = filtered.get("来源已关闭", 0) + 1
         elif expired(item):
             expired_count += 1
+        elif item.get("remote_excluded"):
+            continue
         elif reason := preference_check(item, opts):
             filtered[reason] = filtered.get(reason, 0) + 1
         else:
+            if item["remote_extra"]:
+                item["checks"].append("请确认能否跨城实习" if item["jd"] else "仅列表标明远程，请确认跨城要求和岗位详情")
+            annotate(item)
             active.append(item)
     order_matches(active)
     report = {
         "time": job_catalog.now(), "keywords": opts["keywords"], "cities": opts["cities"],
         "runs": runs, "known": sum(j["known"] for j in active), "expired": expired_count, "filtered": filtered,
+        "nationwide_remote": nationwide, "remote_count": sum(j["remote_extra"] for j in active),
         "jobs": active, "new": sum(j["first"] and j["internship"] for j in active),
     }
     unavailable = [item["url"] for item in candidates.values() if item["closed"] or expired(item)]
@@ -535,11 +694,49 @@ def scan(opts, history, *, read=None, progress=print, pause=None):
                     "cache": cached, "unavailable": unavailable}
 
 
+def daily_digest(report, previous=None, unavailable=()):
+    """同一天多轮搜索共用简明索引。往轮岗位只能回看链接，不混入本轮入库白名单。"""
+    day = report.get("time", "")[:10]
+    excluded = set(unavailable)
+    entries = {}
+    if previous and previous.get("date") == day:
+        for old in previous["items"]:
+            if old["url"] not in excluded and not expired(old):
+                entries[old["job_id"]] = {**old, "current": False}
+    for job in report.get("jobs", []):
+        key = job.get("job_id")
+        if not key or not job.get("internship") or not (job.get("first") or key in entries):
+            continue
+        if not str(job.get("url") or "").startswith("https://") or expired(job) or job.get("closed"):
+            entries.pop(key, None)
+            continue
+        fields = ("job_id", "title", "company", "location", "url", "work_mode", "salary",
+                  "deadline", "priority_company")
+        row = {field: job.get(field) for field in fields}
+        row.update(current=True, has_jd=bool(job.get("jd")),
+                   first_at=entries.get(key, {}).get("first_at", report["time"]))
+        entries[key] = row
+    items = sorted(entries.values(), key=lambda row: not row.get("priority_company"))
+    return {"date": day, "items": items,
+            "remote": sum(j.get("work_mode") == "可远程" for j in items),
+            "missing_jd": sum(not j["has_jd"] for j in items),
+            "due_soon": sum(deadline_days(j) in range(4) for j in items)}
+
+
 def write_summary(report, path):
     # 使用纯文本展示外部文案，避免把岗位描述当作 HTML 或 Markdown 执行。
     lines = [f"实习发现    {report['time']}", " / ".join(report["cities"] + report["keywords"]),
              f"首次发现实习候选 {report['new']} 个，已入库或已追踪 {report['known']} 个，"
              f"已过期 {report['expired']} 个。大厂与外企优先，搜索不会自动入库或投递。", ""]
+    if digest := report.get("daily"):
+        lines.append(f"{digest['date']} 新增汇总 · {len(digest['items'])} 个 · 可远程 {digest['remote']} 个"
+                     f" · 3 天内截止 {digest['due_soon']} 个 · 缺 JD {digest['missing_jd']} 个")
+        for job in digest["items"]:
+            label = "本轮可见" if job["current"] else "早前发现，需复核"
+            lines.append(f"  {job['first_at'][11:16]}  {job['company']} · {job['title']} · {label}  {job['url']}")
+        lines.append("")
+    if report.get("nationwide_remote"):
+        lines.append(f"全国远程补搜 · 额外 {report['remote_count']} 个，已包含在总数中。请核对居住地和到岗要求。")
     if report.get("filtered"):
         lines.append("偏好排除  " + " · ".join(f"{k} {v} 条" for k, v in report["filtered"].items()))
     for r in report["runs"]:
@@ -550,10 +747,13 @@ def write_summary(report, path):
         state = ("首次发现" if job["first"] else "曾预览") if job["internship"] else "性质待核验"
         if job.get("known"):
             state = "已追踪" if job.get("tracked") else "已入库"
+        if job.get("remote_extra"):
+            state += " · 全国远程补充"
         lines.extend(["", "─" * 38, f"【{state}】{job['company']} · {job['title']} · {job['location']}",
                       "   ".join(str(job[k]) + unit for k, unit in (
-                          ("salary", ""), ("degree", ""), ("daysPerWeek", " 天/周"), ("months", " 个月"),
+                          ("work_mode", ""), ("salary", ""), ("degree", ""), ("daysPerWeek", " 天/周"), ("months", " 个月"),
                           ("deadline", " 截止")) if job.get(k)),
+                      *(["待补信息  " + "、".join(job["missing_fields"])] if job.get("missing_fields") else []),
                       *[" · ".join(tags) for tags in (job.get("highlights"), job.get("checks")) if tags],
                       *([job["match_reason"]] if job.get("match_reason") else []),
                       job["url"], job["jd"] or "暂未取得岗位描述"])
@@ -611,11 +811,34 @@ def latest():
     if not path.is_file():
         return None
     report = json.loads(path.read_text(encoding="utf-8"))
-    order_matches(report.get("jobs", []))
+    active, unavailable = [], []
+    for item in report.get("jobs", []):
+        raw = item.setdefault("source_work_mode", item.get("work_mode", ""))
+        item["work_mode"] = jd_fields.work_mode(raw, item.get("title"), item.get("location"), item.get("jd"))
+        supplement_deadline(item)
+        if expired(item) or closed_by_source(item):
+            unavailable.append(item.get("url"))
+            if expired(item):
+                report["expired"] = report.get("expired", 0) + 1
+            else:
+                filtered = report.setdefault("filtered", {})
+                filtered["来源已关闭"] = filtered.get("来源已关闭", 0) + 1
+            continue
+        annotate(item)
+        active.append(item)
+    order_matches(active)
+    report.update(jobs=active, new=sum(bool(j.get("first") and j.get("internship")) for j in active),
+                  known=sum(bool(j.get("known")) for j in active),
+                  remote_count=sum(bool(j.get("remote_extra")) for j in active))
+    if report.get("time"):
+        report["daily"] = daily_digest(report, report.get("daily"), unavailable)
     return report
 
 
-def save(report, history):
+def save(report, history, *, previous=None):
+    if previous is None:
+        previous = latest() or {}
+    report["daily"] = daily_digest(report, previous.get("daily"), history.get("unavailable", []))
     ROOT.mkdir(parents=True, exist_ok=True)
     for name, payload in (("latest", report), ("history", history)):
         with NamedTemporaryFile(dir=ROOT, encoding="utf-8", mode="w", delete=False) as tmp:
@@ -640,7 +863,9 @@ def merge_search(report, history, opts, previous, progress):
     if links and config.APPLICATION_DB.is_file():
         uri = config.APPLICATION_DB.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
-            for (url,) in db.execute("SELECT url FROM job_sources WHERE url LIKE 'https://%'"):
+            has_sources = db.execute("SELECT 1 FROM sqlite_master WHERE name='job_sources' AND type='table'").fetchone()
+            rows = db.execute("SELECT url FROM job_sources WHERE url LIKE 'https://%'") if has_sources else ()
+            for (url,) in rows:
                 try:
                     seen.add(web_index.identity({"url": url}))
                 except (ValueError, IndexError):
@@ -712,7 +937,7 @@ def _run_search(opts, progress, index):
         from .local_files import atomic_json
         atomic_json(ROOT / "last-failure.json", {"time": report["time"], "runs": report["runs"]})
         raise RuntimeError("来源均失败，已保留上次简报。请检查来源状态。")
-    save(report, history)
+    save(report, history, previous=old)
     return stats
 
 

@@ -155,7 +155,7 @@ function DemoPreferences() {
         <b style={{ fontSize: 15 }}>通知</b>
         <Notice tone="info" title="提醒将覆盖这些情况">
           可靠截止日期临近、申请等你检查、需要你登录或补充资料。没有可靠依据时不制造紧迫感。
-          <div className="notice-detail">推送通知需要安装到手机桌面（后续版本）。</div>
+          <div className="notice-detail">演示模式仅展示示例提醒，不会发送通知。</div>
         </Notice>
       </div>
     </main>

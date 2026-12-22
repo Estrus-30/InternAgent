@@ -69,8 +69,12 @@ def record_browser_event(event: str, **details) -> None:
 def _startup_page(context, *, reused: bool = False):
     # 仅接管此次启动生成的单个空白页。常驻会话原有标签页可能有待审核内容。
     pages = context.pages
-    if not reused and len(pages) == 1 and pages[0].url == "about:blank":
-        return pages[0]
+    # Edge 首次启动可能同时显示内置欢迎页。不要接管已打开的网页或旧会话。
+    blanks = [page for page in pages if page.url == "about:blank"]
+    if not reused and len(blanks) == 1 and all(
+        page is blanks[0] or page.url.startswith(("edge://", "chrome://")) for page in pages
+    ):
+        return blanks[0]
     return context.new_page()
 
 

@@ -56,7 +56,9 @@ def browser_profile(profile_dir: Path | None = None) -> Path:
         raise BrowserSessionError("OH_BROWSER 仅支持 msedge 或 chrome")
     profile = (profile_dir or config.BROWSER_PROFILE_DIR).resolve()
     local = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local")
-    for root in (local / "Microsoft/Edge/User Data", local / "Google/Chrome/User Data"):
+    mac = Path.home() / "Library/Application Support"
+    for root in (local / "Microsoft/Edge/User Data", local / "Google/Chrome/User Data",
+                 mac / "Microsoft Edge", mac / "Google/Chrome"):
         if profile.is_relative_to(root.resolve()):
             raise BrowserSessionError("拒绝使用日常浏览器的用户数据目录")
     # 新建目录用标记防止跨浏览器误用，兼容项目原有的 Chrome 专用目录。
@@ -78,6 +80,12 @@ def _browser_executable() -> Path:
     import shutil
 
     relative, names = _BROWSERS[config.BROWSER_CHANNEL]
+    if sys.platform == "darwin":
+        name = "Microsoft Edge" if config.BROWSER_CHANNEL == "msedge" else "Google Chrome"
+        for folder in (Path("/Applications"), Path.home() / "Applications"):
+            binary = folder / f"{name}.app/Contents/MacOS" / name
+            if binary.is_file():
+                return binary
     for key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
         root = os.getenv(key)
         if root and (Path(root) / relative).is_file():
@@ -132,6 +140,12 @@ def _pid_start(pid: int) -> str:
                 return str(creation.value)
             finally:
                 kernel32.CloseHandle(handle)
+        if sys.platform == "darwin":
+            # macOS 没有 /proc。只读取指定进程的启动时间，不读取命令行和账号。
+            return subprocess.check_output(
+                ["/bin/ps", "-p", str(pid), "-o", "lstart="], text=True,
+                env={**os.environ, "LC_ALL": "C"}, timeout=2,
+            ).strip()
         stat = Path(f"/proc/{pid}/stat")
         if stat.exists():
             return stat.read_text().split(") ", 1)[1].split()[19]
@@ -215,6 +229,34 @@ def _read_profile_session(profile_dir: Path) -> dict[str, Any] | None:
 # 启动 / 停止
 # ---------------------------------------------------------------------------
 
+def _windows_browser_child(parent: int, executable: str, profile: Path, port: int) -> int | None:
+    """Windows 上启动器有时将窗口交给子进程。仅接受本次启动的唯一匹配项。"""
+    # 不拼接命令行参数，不导出进程命令行。仅查询本次启动器的直接子进程。
+    script = """
+    $ErrorActionPreference = 'Stop'
+    $filter = "ParentProcessId = " + [int]$env:OH_LAUNCHER_PID
+    Get-CimInstance Win32_Process -Filter $filter | ForEach-Object {
+        if ($_.ExecutablePath -eq $env:OH_EXPECTED_BINARY -and $_.CommandLine) {
+            $line = $_.CommandLine.Replace('"', '') + ' '
+            if ($line.Contains(' --user-data-dir=' + $env:OH_EXPECTED_PROFILE + ' ') -and
+                $line.Contains(' --remote-debugging-port=' + $env:OH_EXPECTED_PORT + ' ') -and
+                -not $line.Contains(' --type=')) { $_.ProcessId }
+        }
+    }
+    """
+    try:
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        output = subprocess.check_output(
+            [str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+            env={**os.environ, "OH_LAUNCHER_PID": str(parent), "OH_EXPECTED_BINARY": executable,
+                 "OH_EXPECTED_PROFILE": str(profile), "OH_EXPECTED_PORT": str(port)},
+            stderr=subprocess.DEVNULL, text=True, timeout=6, creationflags=subprocess.CREATE_NO_WINDOW,
+        ).strip()
+        return int(output) if output.isdecimal() and int(output) > 0 else None
+    except (KeyError, OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def start_session(profile_dir: Path | None = None, *, open_url: str = "") -> dict[str, Any]:
     """启动（或复用）一个独立审核浏览器。返回会话描述。"""
     profile = browser_profile(profile_dir)
@@ -249,24 +291,30 @@ def start_session(profile_dir: Path | None = None, *, open_url: str = "") -> dic
     else:
         process = subprocess.Popen(args, start_new_session=True, **popen_kwargs)
 
-    deadline = time.time() + 20
-    while time.time() < deadline:
+    deadline = time.monotonic() + 20
+    pid = process.pid
+    while time.monotonic() < deadline:
         cdp_id = _cdp_id(port)
-        if cdp_id and process.poll() is None:
-            break
         if process.poll() is not None:
-            raise BrowserSessionError("独立浏览器启动后立即退出；请确认该登录档案没有被其他浏览器占用")
+            if os.name != "nt":
+                raise BrowserSessionError("独立浏览器启动后立即退出，请确认专用目录未被占用")
+            if cdp_id:
+                pid = _windows_browser_child(process.pid, args[0], profile, port)
+                if not pid:
+                    raise BrowserSessionError("无法核实浏览器子进程归属，请手动关闭此次启动的独立窗口")
+        if cdp_id:
+            break
         time.sleep(0.25)
     else:
-        raise BrowserSessionError("独立浏览器启动后未开放本机调试端口")
+        raise BrowserSessionError("独立浏览器未开放本机调试端口，请确认专用目录未被占用")
 
     session = {
         "session_id": uuid.uuid4().hex[:16],
         "port": port,
         "channel": config.BROWSER_CHANNEL,
         "cdp_id": cdp_id,
-        "pid": process.pid,
-        "pid_start": _pid_start(process.pid),
+        "pid": pid,
+        "pid_start": _pid_start(pid),
         "profile": str(profile),
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "source": "browser_session",

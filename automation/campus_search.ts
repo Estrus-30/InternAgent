@@ -141,7 +141,8 @@ async function page(id: string, keyword: string, city: string, read: Read, index
     }
   } else if (board.mode === "amazon") {
     const params = new URLSearchParams({base_query: "intern", "normalized_country_code[]": "CHN",
-        "normalized_city[]": city, result_limit: "50", offset: String(index * 50)})
+        result_limit: "50", offset: String(index * 50)})
+    if (city !== "China") params.set("normalized_city[]", city)
     const d = await read(base + "/en/search.json?" + params)
     list = rows(d?.jobs)
     total = d.hits

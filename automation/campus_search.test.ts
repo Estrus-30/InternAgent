@@ -74,6 +74,17 @@ test("亚马逊只采集中国的实习岗位，异常格式不能显示为零�
   await expect(search("amazon","","Shanghai", async()=>({error:"challenge"}))).rejects.toThrow()
 })
 
+test("全国补搜只取消城市限制，仍然限制在中国", async () => {
+  for (const city of ["China", "Shanghai"]) {
+    await search("amazon", "intern", city, async url => {
+      const query = new URL(url).searchParams
+      expect(query.get("normalized_country_code[]")).toBe("CHN")
+      expect(query.get("normalized_city[]")).toBe(city === "China" ? null : city)
+      return {hits:0, jobs:[]}
+    })
+  }
+})
+
 test("小红书只保留在招实习，合并职责和要求", async () => {
   const row = {positionId:123, positionName:"采购实习生（数据分析方向）", workplace:"上海市", recruitStatus:"in_recruitment",
     duty:"职责", qualification:"要求", publishTime:"2026-12-05"}

@@ -107,6 +107,7 @@ def _checks() -> int:
             "company": "演示公司A" if index % 2 else "演示公司B",
             "location": "上海" if index % 3 else "北京",
             "date": "2026-09-01",
+            "work_mode": "remote" if index == 1 else "",
             "salary_raw": f"{200 + index}/天" if index % 4 else "",
             "deadline": (date.today() + timedelta(days=60)).isoformat() if index <= 10 else "",
         })
@@ -114,6 +115,11 @@ def _checks() -> int:
     ok_items = [dict(d, detail_status="ok", jd_text=f"岗位职责：数据分析与商业洞察 演示岗位{d['source_job_id']}。要求 Python SQL。")
                 for d in plan["decisions"]]
     job_catalog.commit_sync({"portal": "tencent", "status": "success", "list_requests": 1}, ok_items)
+
+    for endpoint in ("/api/jobs", "/api/private/jobs"):
+        status, payload = get(endpoint + "?work_mode=remote")
+        check("work mode " + endpoint, status == 200 and payload["total"] == 1
+              and payload["items"][0]["work_mode"] == "可远程")
 
     # 1) 公开列表 + 中文搜索 + 分页
     status, payload = get("/api/jobs?per_page=10")

@@ -215,6 +215,7 @@ export interface TaskInfo {
 }
 
 export interface DiscoverySettings {
+  nationwide_remote: boolean;
   web_sources: string[];
   keywords: string[];
   cities: string[];
@@ -256,6 +257,16 @@ export interface DiscoveryResponse {
     time: string;
     keywords: string[];
     cities: string[];
+    nationwide_remote?: boolean;
+    remote_count?: number;
+    daily?: {
+      date: string; remote: number; due_soon: number; missing_jd: number;
+      items: {
+        job_id: string; title: string; company: string; location: string; url: string;
+        current: boolean; has_jd: boolean; first_at: string;
+        work_mode?: string; deadline?: string; salary?: string;
+      }[];
+    };
     runs: { name: string; status: string; received: number; notes: string[]; details: number; url?: string; candidates?: number; with_jd?: number }[];
     new: number;
     known: number;
@@ -264,7 +275,9 @@ export interface DiscoveryResponse {
     jobs: {
       job_id: string; company: string; title: string; url: string; location: string;
       provider: string; first: boolean; internship: boolean; jd: string; salary?: string;
-      priority_company?: boolean; tracked?: boolean;
+      days_left?: number | null; jd_source?: "detail" | "list" | "cache" | "catalog" | "failed" | "missing";
+      checked_on?: string; missing_fields?: string[];
+      priority_company?: boolean; tracked?: boolean; work_mode?: string; remote_extra?: boolean;
       application_route?: ApplicationRoute;
       highlights?: string[]; checks?: string[]; industry?: string; match_reason?: string;
       deadline?: string; degree?: string; daysPerWeek?: number; months?: number;

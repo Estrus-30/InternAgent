@@ -151,7 +151,7 @@ export const DEMO_JOBS: DemoJob[] = [
     company: "远帆集团",
     location: "杭州",
     employmentType: "实习",
-    workMode: "现场办公 · 每周 4 天",
+    workMode: "可远程 · 每周 4 天",
     salary: "150 元/天",
     duration: "实习 2–3 个月",
     postedAt: "2026-08-25",

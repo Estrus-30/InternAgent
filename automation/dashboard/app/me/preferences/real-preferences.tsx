@@ -140,6 +140,15 @@ function Editor({ initial }: { initial: DiscoveryPreferences }) {
         <h2 className="section-h2">搜索范围</h2>
         <p>多项用顿号或逗号隔开。大厂和外企排在前面，其他符合条件的岗位也会列出。</p>
         <div className={styles.grid}>{fields(0, 2)}</div>
+        <div style={{ marginTop: 20 }}>
+          <label className={styles.daily}>
+            <input type="checkbox" checked={!!s.nationwide_remote} aria-describedby="remote-help"
+              onChange={e => set({ ...s, nationwide_remote: e.target.checked })} />
+            同时搜索全国远程实习
+          </label>
+          <p id="remote-help">保留意向城市结果，另从已选来源中补搜明确支持远程的实习。排除混合办公和明确要求在当地居住的岗位。</p>
+          {s.nationwide_remote && <p>可能增加列表请求。两类搜索共用详情补查上限，公开索引仍按意向城市搜索。</p>}
+        </div>
         <h3>招聘来源</h3>
         {choices("sources", portals)}
         {websites && <>
@@ -216,6 +225,7 @@ function Editor({ initial }: { initial: DiscoveryPreferences }) {
     <aside className={"card " + styles.preview}>
       <h2 className="h3">下一轮搜索</h2>
       <div className={styles.count}>{combinations} 组 <span>×</span> {count} 个来源</div>
+      {s.nationwide_remote && <p>另加全国远程补搜 · {keywords.length} 个关键词</p>}
       {saved.web_choices && <p>另选公开搜索 {s.web_sources.length} 个来源</p>}
       <p>{keywords.join("、") || "未填关键词"}</p>
       <p>{cities.join(" → ") || "未填城市"}</p>

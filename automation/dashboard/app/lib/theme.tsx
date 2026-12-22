@@ -18,7 +18,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>("light");
 
   useEffect(() => {
-    const stored = window.localStorage.getItem("oh-theme");
+    let stored;
+    try { stored = window.localStorage.getItem("oh-theme"); } catch { return; }
     if (stored === "dark" || stored === "light") setTheme(stored);
   }, []);
 
@@ -29,7 +30,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const toggle = useCallback(() => {
     setTheme((current) => {
       const next = current === "light" ? "dark" : "light";
-      window.localStorage.setItem("oh-theme", next);
+      try { window.localStorage.setItem("oh-theme", next); } catch { /* 仍可临时切换 */ }
       return next;
     });
   }, []);

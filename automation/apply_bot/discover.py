@@ -68,7 +68,9 @@ def import_preview(job_id: str, report_time: str, favorite: bool = False) -> dic
             raise ValueError("岗位已关闭或已过期")
         added = False
         if not job_catalog.get_job(job_id):
-            item = dict(job, jd_text=job.get("jd"), salary_raw=job.get("salary"),
+            # 只把来源提供的办公方式作为事实存储，JD 推断在展示时动态计算。
+            item = dict(job, work_mode=job.get("source_work_mode", ""),
+                        jd_text=job.get("jd"), salary_raw=job.get("salary"),
                         days_per_week=job.get("daysPerWeek"), posted_date=job.get("date"))
             plan = job_catalog.plan_sync([item], claim=False)
             result = job_catalog.commit_sync(

@@ -71,6 +71,19 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
     alive.current = true;
     const pendingTimers = timers.current;
     const initialize = async () => {
+      // 模式只属于当前标签页。真实模式不依赖演示数据、存储权限或 Web Locks。
+      const requested = new URLSearchParams(window.location.search).get("mode");
+      let saved: string | null = null;
+      try { saved = window.sessionStorage.getItem(MODE_KEY); } catch { /* 仅用当前页面状态 */ }
+      // 根路径在客户端重定向前就要用真实模式，否则演示引导会抢先跳转。
+      const initial = window.location.pathname === "/" ? "real"
+        : requested === "real" || requested === "demo" ? requested : saved;
+      if (initial === "real") {
+        setModeState("real");
+        setReady(true);
+        return;
+      }
+      window.addEventListener("storage", onStorage);
       try {
         if (!navigator.locks) throw new Error("当前浏览器不支持演示状态同步，请使用新版 Chrome");
         await navigator.locks.request(STORAGE_KEY, () => {
@@ -78,27 +91,19 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
           const loaded = recoverOnLoad(upgradeBindings(read()), now);
           window.localStorage.setItem(STORAGE_KEY, JSON.stringify(loaded));
           setState(loaded);
-          const urlMode = new URLSearchParams(window.location.search).get("mode");
-          const savedMode = urlMode || window.localStorage.getItem(MODE_KEY);
-          if (savedMode === "real" || savedMode === "demo") setModeState(savedMode);
           setReady(true);
         });
       } catch (err) {
-        if (alive.current) { setError(err instanceof Error ? err.message : "演示资料读取失败"); setReady(true); }
+        if (alive.current) { setError(err instanceof SyntaxError ? "演示数据损坏，请到「我的」重置演示数据。" : err instanceof Error ? err.message : "演示资料读取失败"); setReady(true); }
       }
     };
-    void initialize();
     const onStorage = (event: StorageEvent) => {
-      if (event.storageArea !== window.localStorage) return;
+      if (event.key !== STORAGE_KEY) return;
       try {
-        if (event.key === STORAGE_KEY) setState(read());
-        if (event.key === MODE_KEY) {
-          const savedMode = window.localStorage.getItem(MODE_KEY);
-          if (savedMode === "real" || savedMode === "demo") setModeState(savedMode);
-        }
+        if (event.storageArea === window.localStorage) { setState(read()); setError(""); }
       } catch { setError("演示资料同步失败，请刷新后再试"); }
     };
-    window.addEventListener("storage", onStorage);
+    void initialize();
     return () => {
       alive.current = false;
       pendingTimers.forEach(window.clearTimeout);
@@ -109,7 +114,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
 
   const setMode = useCallback((next: Mode) => {
     setModeState(next);
-    window.localStorage.setItem(MODE_KEY, next);
+    try { window.sessionStorage.setItem(MODE_KEY, next); } catch { /* 当前标签仍可使用 */ }
   }, []);
   useEffect(() => {
     if (!ready) return;

@@ -1,7 +1,7 @@
 "use client";
 
 // 岗位卡片：标题是可聚焦的语义链接（键盘/读屏可达）；收藏是独立操作。
-// 手机优先保留 职位/公司/地点/薪资/一条关键匹配条件；完整理由与多项时间在详情。
+import { WorkModeBadge } from "./work-mode";
 
 import Link from "next/link";
 import { Heart20Filled, Heart20Regular } from "@fluentui/react-icons";
@@ -33,12 +33,13 @@ export function JobCard({ job, compact = false }: { job: DemoJob; compact?: bool
           <div className="row-sub">{job.company} · {job.location} · {job.employmentType}</div>
           <div className="job-meta">
             <span className="salary">{job.salary ?? "薪资未公布"}</span>
-            <span className="hide-on-mobile">{job.duration ?? ""}</span>
+            <WorkModeBadge job={job} />
+            <span>{job.duration ?? ""}</span>
           </div>
           {!compact && keyReason && (
             <p className="match-one">{keyReason.fact.includes("还没有") ? keyReason.fact : `与你的资料对应：${keyReason.requirement.split("；")[0]}`}</p>
           )}
-          <div className="tiny hide-on-mobile" style={{ marginTop: 8 }}>
+          <div className="tiny" style={{ marginTop: 8 }}>
             {job.sourceName} · 信息更新于 {job.infoUpdatedAt}{job.postedAt ? ` · 发布于 ${job.postedAt}` : ""}
           </div>
         </div>

@@ -43,6 +43,48 @@ class Regression(unittest.TestCase):
             with self.assertRaises(model.ProfileError):
                 model.load_fill_profile()
 
+    def test_work_modes(self):
+        for expected, cases in {
+            "可远程": ["可远程", "支持线上实习", "居家办公", "Work from home", "fully remote", "remote internship"],
+            "混合办公": ["可远程，每周需到岗两天", "每周两天远程办公", "部分远程", "Hybrid role", "混合办公"],
+            "现场办公": ["不支持远程实习", "不接受线上", "远程办公不允许", "不可以远程", "需线下办公", "no remote work", "remote work is not allowed"],
+            "": ["线上面试", "支持远程面试", "线上业务", "remote sensing", "远程协作工具", "remote interview", "实习"]
+        }.items():
+            for text in cases:
+                with self.subTest(text=text):
+                    self.assertEqual(jd_fields.work_mode("", "", "", text), expected)
+        self.assertEqual(jd_fields.work_mode("", "数据分析（远程）", "", ""), "可远程")
+        self.assertEqual(jd_fields.work_mode("", "", "上海/Remote", ""), "可远程")
+        self.assertEqual(jd_fields.work_mode("hybrid", "", "", "支持远程办公"), "混合办公")
+
+    def test_edge_welcome_tab(self):
+        from types import SimpleNamespace
+        from apply_bot.browser import _startup_page
+        blank = SimpleNamespace(url="about:blank")
+        welcome = SimpleNamespace(url="edge://welcome")
+        new = object()
+        context = SimpleNamespace(pages=[welcome, blank], new_page=lambda: new)
+        self.assertIs(_startup_page(context), blank)
+        self.assertIs(_startup_page(context, reused=True), new)
+        context.pages.append(SimpleNamespace(url="https://example.org/application"))
+        self.assertIs(_startup_page(context), new)
+
+    def test_desktop_platforms(self):
+        from types import SimpleNamespace
+        from apply_bot import desktop, browser_session
+        for system, major, product, allowed in (
+            ("win32", 10, 1, True), ("win32", 6, 1, False), ("win32", 10, 3, False),
+            ("linux", 0, 0, False), ("darwin", 0, 0, True)
+        ):
+            version = SimpleNamespace(major=major, product_type=product)
+            with patch.object(sys, "platform", system), patch.object(sys, "getwindowsversion", create=True, return_value=version):
+                self.assertEqual(desktop.supported(), allowed)
+        with patch.object(Path, "home", return_value=self.root), patch.object(sys, "platform", "darwin"):
+            with self.assertRaises(browser_session.BrowserSessionError):
+                browser_session.browser_profile(self.root / "Library/Application Support/Microsoft Edge/Default")
+            with patch.object(config, "BROWSER_CHANNEL", "msedge"), patch.object(Path, "is_file", return_value=True):
+                self.assertTrue(str(browser_session._browser_executable()).endswith("Microsoft Edge"))
+
     def test_extract(self):
         self.assertEqual(jd_fields.extract("本科及以上学历，日薪 150-200 元，每周至少实习三天，实习期 3 至 6 个月"),
                          dict(degree="本科", salary="150-200元/天", daysPerWeek=3, months=3))

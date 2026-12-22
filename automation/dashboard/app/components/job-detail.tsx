@@ -44,7 +44,7 @@ export function JobFacts({ job }: { job: PublicJob }) {
     ["实习时长", job.months ? `${job.months} 个月` : ""],
     ["发布日期", job.posted_date || ""],
     ["截止", job.deadline_date || job.deadline_raw || ""],
-    ["工作模式", job.work_mode || ""],
+    ["办公方式", job.work_mode || "待确认"],
     ["类别", job.category || ""],
   ];
   return (

@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 
+from automation.apply_bot import desktop
+
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "automation/dashboard"
 VENV = ROOT / ".venv"
@@ -15,12 +17,14 @@ NEXT = WEB / "node_modules/next/dist/bin/next"
 
 
 def check_tools():
+    if not desktop.supported():
+        raise ValueError(desktop.UNSUPPORTED)
     if sys.version_info < (3, 10):
         raise ValueError("请先安装 Python 3.10 或更新版本，建议使用 3.12")
     node = shutil.which("node")
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
     if not node or not npm:
-        raise ValueError("请先安装 Node.js 22.13 或更新版本和 npm，然后重新打开终端")
+        raise ValueError("请先安装 Node.js 22.13 或更新版本和 npm，然后重新打开启动器")
     version = subprocess.check_output([node, "--version"], text=True).strip()
     match = re.match(r"v(\d+)\.(\d+)", version)
     if not match or tuple(map(int, match.groups())) < (22, 13):
@@ -36,8 +40,10 @@ def install(npm):
         subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
     subprocess.run([str(PY), "-m", "pip", "install", "-r", str(ROOT / "automation/apply_bot/requirements.txt")],
                    check=True)
-    if not (WEB / "node_modules").exists():
-        subprocess.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=WEB, check=True)
+    if not NEXT.is_file():
+        # 首次使用锁文件。中断重试时补齐依赖，避免清空已有目录。
+        action = ["install", "--no-save"] if (WEB / "node_modules").exists() else ["ci"]
+        subprocess.run([npm, *action, "--ignore-scripts", "--no-audit", "--no-fund"], cwd=WEB, check=True)
     else:
         print("已保留原有 node_modules，未重新安装前端依赖。")
 
@@ -70,7 +76,8 @@ def main():
                              "\n请检查 Python 依赖、Bun 和搜索配置。首次安装请运行 python start.py --install")
         print(check.stdout.strip(), flush=True)
         if args.check or args.install:
-            print("环境检查通过。运行 python start.py 或双击 start.cmd 启动。")
+            launch = "python start.py 或双击 start.cmd" if os.name == "nt" else "python3 start.py"
+            print(f"环境检查通过。运行 {launch} 启动。")
             return 0
         command = [python, "-m", "apply_bot.dashboard", "--real"]
         if args.no_open:

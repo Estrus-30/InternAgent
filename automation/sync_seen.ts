@@ -234,6 +234,8 @@ interface PortalResult {
   title: string
   company?: string | null
   location?: string | null
+  work_mode?: string | null
+  workMode?: string | null
   date?: string | null
   deadline?: string | null
   url: string
@@ -302,6 +304,7 @@ interface PlanItem extends Record<string, unknown> {
   title: string
   company: string
   location: string
+  work_mode?: string
   date?: string | null
   deadline?: string | null
   jd_text?: string
@@ -454,6 +457,7 @@ export async function runSync(argv = process.argv.slice(2), overrides: Partial<S
         title: r.title,
         company: r.company ?? "",
         location: r.location ?? "",
+        work_mode: r.work_mode || r.workMode || undefined,
         date: r.date ?? null,
         deadline: r.deadline ?? null,
         posted_date: r.date ?? undefined,

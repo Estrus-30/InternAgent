@@ -29,7 +29,6 @@ export default function MePage() {
       rows: [
         ...(demo.mode === "real" ? [{ href: "/me/preferences", label: "求职偏好", summary: "搜索范围、实习条件与每日搜索" }] : []),
         { href: "/jobs?fav=1", label: "收藏岗位", summary: `${demo.state.favorites.length} 个收藏（收藏不代表准备或投递）` },
-        { href: "/me/devices", label: "连接设备", summary: "把手机连接到这台电脑（即将推出）" },
         { href: "/me/preferences#notify", label: "通知", summary: "截止提醒与需要你处理的事项" },
         { href: "/me/service-status", label: "服务状态", summary: "岗位来源的更新情况" },
       ],
@@ -49,7 +48,7 @@ export default function MePage() {
           <h2 className="section-h2" style={{ fontSize: 15, color: "var(--text-2)", marginBottom: 8 }}>{group.title}</h2>
           <div className="card" style={{ padding: 0 }}>
             <div className="row-list">
-              {group.rows.filter((row) => demo.mode === "demo" || !["收藏岗位", "通知", "连接设备"].includes(row.label)).map((row) => (
+              {group.rows.filter((row) => demo.mode === "demo" || !["收藏岗位", "通知"].includes(row.label)).map((row) => (
                 <Link className="row" key={row.label} href={row.href ?? "#"}
                   onClick={(e) => { if (!row.href) { e.preventDefault(); row.onClick?.(); } }}>
                   <span className="row-main">
@@ -85,7 +84,7 @@ export default function MePage() {
       </section>}
 
       <CtaBar>
-        <button className="btn btn-secondary" onClick={() => demo.setMode(demo.mode === "demo" ? "real" : "demo")}>
+        <button className="btn btn-secondary" onClick={() => window.location.assign(demo.mode === "demo" ? "/today?mode=real" : "/jobs?mode=demo")}>
           {demo.mode === "demo" ? "切换到真实模式（本机数据）" : "切换回演示模式"}
         </button>
       </CtaBar>

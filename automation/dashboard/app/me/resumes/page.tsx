@@ -1,17 +1,15 @@
 "use client";
 
-// 我的简历：基础简历 + 各岗位版本；桌面预览/调整说明对照，手机切换视图。
+// 我的简历：基础简历 + 各岗位版本；桌面预览/调整说明对照。
 // 展示企业实际收到的文件名；修改事实 → 基础资料版本 +1，旧岗位版本标记需更新。
 
 import Link from "next/link";
-import { useState } from "react";
 import { useDemo } from "@/app/lib/demo/store";
 import { DEMO_JOB_BY_ID, resumePreviewHtml } from "@/app/lib/demo/data";
 import { DemoBadge, StatusPill } from "@/app/components/ui";
 
 export default function ResumesPage() {
   const demo = useDemo();
-  const [view, setView] = useState<"resume" | "notes">("resume");
   const apps = demo.listApplications().filter((a) => a.material);
 
   return (
@@ -50,16 +48,11 @@ export default function ResumesPage() {
                   <span className="tiny">v{material.version} · 依据基础 v{material.baseVersion}</span>
                 </span>
               </div>
-              {/* 手机切换 / 桌面对照 */}
-              <div style={{ display: "flex", gap: 8, margin: "10px 0" }} className="mobile-only-toggle">
-                <button className={`pill ${view === "resume" ? "pill-accent" : "pill-neutral"}`} style={{ border: "none", cursor: "pointer", minHeight: 36 }} aria-pressed={view === "resume"} onClick={() => setView("resume")}>简历</button>
-                <button className={`pill ${view === "notes" ? "pill-accent" : "pill-neutral"}`} style={{ border: "none", cursor: "pointer", minHeight: 36 }} aria-pressed={view === "notes"} onClick={() => setView("notes")}>调整说明</button>
-              </div>
               <div className="split split-2">
-                <div className={view === "resume" ? "" : "mobile-hide"} style={view === "notes" ? { display: "none" } : undefined}>
+                <div>
                   <div className="resume-preview" style={{ maxHeight: "none" }} dangerouslySetInnerHTML={{ __html: resumePreviewHtml(material.snapshot, DEMO_JOB_BY_ID.get(app.jobId)?.title) }} aria-label="简历预览（生成时的资料快照）" />
                 </div>
-                <div className={view === "notes" ? "" : "mobile-hide"} style={view === "resume" ? { display: "none" } : undefined}>
+                <div>
                   <b style={{ fontSize: 14 }}>与基础简历的差异</b>
                   <ul className="delta-list" style={{ marginTop: 8 }}>
                     {material.adjustments.map((a, i) => (
@@ -89,9 +82,6 @@ export default function ResumesPage() {
           已有提交记录的申请保留当时的材料，不会再次提交。
         </p>
       </div>
-      <style>{`
-        @media (min-width: 1024px) { .mobile-only-toggle { display: none; } .mobile-hide { display: block !important; } }
-      `}</style>
     </main>
   );
 }

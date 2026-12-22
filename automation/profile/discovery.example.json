@@ -1,6 +1,7 @@
 {
   "keywords": ["数据分析"],
   "cities": ["上海"],
+  "nationwide_remote": false,
   "sources": ["shixiseng", "tencent", "company"],
   "web_sources": [],
   "companies": ["xiaohongshu", "deloitte", "didi", "baidu", "huawei", "microsoft", "meituan", "tencent_campus", "jd", "netease", "alibaba", "deepseek", "zhipu", "amazon", "nvidia", "intel", "philips", "roche"],

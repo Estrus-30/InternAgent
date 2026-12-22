@@ -37,6 +37,219 @@ class DiscoveryTests(unittest.TestCase):
     def scan(self, read, history=None):
         return dd.scan(self.opts, history or {}, read=read, progress=lambda _: None)
 
+    def test_modes_across_list_detail_cache_and_previous_report(self):
+        cards = [card(workMode="hybrid"), card("two")]
+        read = Mock(side_effect=[{"results": cards}, {"id": "one", "description": "数据"},
+                                 {"id": "two", "description": "支持线上实习"}, {"results": cards}])
+        first, history = self.scan(read)
+        again, _ = self.scan(read, history)
+        for report in (first, again):
+            self.assertEqual([j["work_mode"] for j in report["jobs"]], ["混合办公", "可远程"])
+        self.assertEqual(read.call_count, 4)
+        dd.ROOT.mkdir(exist_ok=True)
+        path = dd.ROOT / "latest.json"
+        original = json.dumps({"jobs": [dict(card(), jd="可远程办公", internship=True)]})
+        path.write_text(original, encoding="utf8")
+        self.assertEqual(dd.latest()["jobs"][0]["work_mode"], "可远程")
+        self.assertEqual(path.read_text(encoding="utf8"), original)
+
+    def test_empty_db_and_multiple_sources(self):
+        config.APPLICATION_DB.touch()
+        self.assertEqual(dd.existing(), (set(), set()))
+        with closing(job_catalog.connect()) as db, db:
+            db.execute("""INSERT INTO jobs(job_id, jd_text, first_seen_at, created_at, updated_at)
+                          VALUES ('a','可以远程实习','','',''), ('b','仅线下实习','','','')""")
+            db.execute("""INSERT INTO job_sources(job_id, provider, source_job_id, source_state)
+                          VALUES ('a','test','1','closed_by_source'), ('a','test','2','open')""")
+        candidates = {"a": {"closed": False}}
+        dd.complete_saved(candidates, {"a"})
+        self.assertFalse(candidates["a"]["closed"])
+        for mode in ("remote", "远程", "线上"):
+            page = job_catalog.list_jobs(work_mode=mode, read_only=True, per_page=1)
+            self.assertEqual(page["total"], 1)
+            self.assertEqual(page["items"][0]["work_mode"], "可远程")
+            self.assertEqual(len(page["facets"]["work_mode"]), 2)
+        self.assertEqual(job_catalog.get_job("a", read_only=True)["work_mode"], "可远程")
+        with closing(sqlite3.connect(config.APPLICATION_DB)) as db, db:
+            self.assertEqual(db.execute("SELECT work_mode FROM jobs WHERE job_id='a'").fetchone()[0], "")
+            db.execute("UPDATE job_sources SET source_state='closed_by_source'")
+        dd.complete_saved(candidates, {"a"})
+        self.assertTrue(candidates["a"]["closed"])
+
+    def test_remote_opt_in_and_preferences(self):
+        defaults = dd.settings()
+        self.assertFalse(defaults["nationwide_remote"])
+        with self.assertRaises(ValueError):
+            dd.validate_settings(dict(defaults, nationwide_remote="false"))
+        dd.save_preferences({"previous": defaults, "settings": dict(defaults, nationwide_remote=True)})
+        self.assertTrue(dd.settings()["nationwide_remote"])
+        read = Mock(return_value={"results": [card("elsewhere", location="北京", description="支持远程实习")]})
+        report, _ = self.scan(read)
+        self.assertEqual((read.call_count, report["remote_count"], report["jobs"]), (1, 0, []))
+
+    def test_remote_supplement_and_dedup(self):
+        self.opts.update(nationwide_remote=True, cities=["上海","杭州"], detail_limit=0)
+        local = card("one", description="支持远程办公")
+        extra = card("two", location="北京", description="支持线上实习")
+        read = Mock(side_effect=[{"results":[local]}, {"results":[]}, {"results":[local, extra, extra]}])
+        report, history = self.scan(read)
+        self.assertEqual(read.call_count, 3)
+        self.assertNotIn("-l", read.call_args.args)
+        self.assertEqual(read.call_args.args[3], "数据分析 远程")
+        self.assertEqual([(j["source_job_id"], j["remote_extra"]) for j in report["jobs"]], [("one", False),("two", True)])
+        self.assertEqual((report["remote_count"], report["new"], len(history["seen"])), (1, 2, 2))
+        dd.save(report, history)
+        self.assertEqual(dd.latest()["remote_count"], 1)
+        self.assertIn("全国远程补充", (dd.ROOT / "latest.txt").read_text(encoding="utf8"))
+        self.assertFalse(config.APPLICATION_DB.exists())
+
+    def test_remote_requires_evidence_and_eligibility(self):
+        self.opts.update(nationwide_remote=True, detail_limit=0, min_daily_salary=180)
+        remote = dict(location="北京", description="远程办公")
+        rows = [card(str(i), location="全国", description=text) for i, text in enumerate((
+            "线上面试", "不接受线上实习", "远程办公，每周两天到岗", "远程办公，需定期到公司",
+            "混合办公", "可远程，需定期到岗", "居家办公，需常驻北京", "支持远程办公，仅限本地", "全程线上实习，必须在北京居住", "每周远程两天", ""))]
+        rows += [card("usa", location="United States", description="Fully remote"),
+                 card("ft", title="数据分析全职/实习", **remote), card("cheap", salary="120/天", **remote),
+                 card("expired", deadline="2020-01-01", **remote), card("other", title="运营实习", **remote),
+                 card("ok", location="北京", description="自备电脑，远程办公，无需到公司，日薪200元")]
+        report, hist = self.scan(Mock(side_effect=[{"results":[]}, {"results":rows}]))
+        self.assertEqual([j["source_job_id"] for j in report["jobs"]], ["ok"])
+        self.assertEqual(len(hist["seen"]), 1)
+        self.assertIn("未确认远程", "".join(report["runs"][0]["notes"]))
+
+    def test_shared_budget_and_remote_cache(self):
+        self.opts.update(nationwide_remote=True)
+        local = {"results":[card("a"),card("b")]}
+        remote = {"results":[card("z", location="全国"), card("c", location="北京", title="数据分析实习（居家办公）")]}
+        read = Mock(side_effect=[local, remote, {"id":"a", "description":"岗位要求"}, {"id":"c", "description":"远程办公"}])
+        report, hist = self.scan(read)
+        self.assertEqual([r.args[2] for r in read.call_args_list[2:]], ["a", "c"])
+        self.assertEqual((report["new"], report["remote_count"]), (3, 1))
+        self.opts["detail_limit"] = 0
+        second, _ = self.scan(Mock(side_effect=[local,remote]), hist)
+        self.assertEqual((second["new"],second["remote_count"]), (0,1))
+        self.assertEqual(second["jobs"][-1]["jd"], "远程办公")
+
+    def test_remote_does_not_retry_blocked_source(self):
+        self.opts.update(nationwide_remote=True)
+        read = Mock(side_effect=[{"results":[card()]}, {"results":[card("remote", location="北京")]}, RuntimeError("403")])
+        report, _ = self.scan(read)
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(report["runs"][0]["status"], "partial")
+        self.assertEqual(len(report["jobs"]), 1)
+        read = Mock(side_effect=[{"results":[card()], "meta":{"stopped":True}}])
+        self.scan(read)
+        self.assertEqual(read.call_count, 1)
+
+    def test_remote_domestic_official_reuses_list(self):
+        self.opts.update(nationwide_remote=True, sources=["company"], companies=["jd"])
+        row = card(company_id="jd", location="北京", title="数据分析", internship=True,
+                   description="可远程", url="https://campus.jd.com/#/details?id=1")
+        read = Mock(return_value={"results":[row]})
+        report, _ = self.scan(read)
+        self.assertEqual((read.call_count,report["remote_count"]), (1,1))
+
+    def test_remote_international_search_china_only(self):
+        self.opts.update(nationwide_remote=True, sources=["company"], companies=["intel"])
+        row = card(company_id="intel", location="China - Remote", title="Data Analyst Intern",
+                   description="数据分析", internship=True, url="https://intel.wd1.myworkdayjobs.com/External/job/123")
+        read = Mock(side_effect=[{"results":[]},{"results":[row, dict(row, id="ignored", location="Remote - US")]}])
+        report, _ = self.scan(read)
+        self.assertEqual(report["remote_count"], 1)
+        with patch.object(dd, "find_bun", return_value="bun"), patch.object(dd.campus, "request") as request:
+            dd.fetch(*read.call_args.args)
+            request.assert_called_once_with("bun","search","intel","数据分析","China")
+
+    def test_deadline_formats_and_conflicts(self):
+        for text in ("2028年2月29日", "2028/2/29", "2028-02-29T17:00:00+08:00", "2028.2.29"):
+            self.assertEqual(job_catalog.parse_deadline(text), "2028-02-29")
+        for text in ("2027-02-29", "2027-01-35", "2026/1.02", "2029-09-30起", "截至月底"):
+            self.assertEqual(job_catalog.parse_deadline(text), "")
+        for text in ("原定投递截止日期为2020年1月1日", "申请截止：2020-01-01 至 2028-02-01",
+                     "面试时间2020年1月1日", "申请截止2020-01-01，投递截止2021-02-02", "报名截止2026-02-30"):
+            item = {"jd":text}
+            dd.supplement_deadline(item)
+            self.assertNotIn("deadline", item)
+        rows = [card("a",description="投递截止时间：2028年2月29日"),
+                card("b",description="Application deadline: 2028/3/2"),
+                card("c",deadline="2029-01-01",description="申请截止：2026-02-01")]
+        with patch.object(job_catalog,"today",return_value="2028-03-01"):
+            report, _ = self.scan(Mock(return_value={"results":rows}))
+        self.assertEqual(report["expired"], 1)
+        self.assertEqual([j["deadline"] for j in report["jobs"]],["2028-03-02","2029-01-01"])
+        self.assertIn("1 天后截止", report["jobs"][0]["checks"])
+
+    def test_digest_multiple_runs_and_rollover(self):
+        self.opts["detail_limit"] = 0
+        local = card("a",description="线上实习")
+        b = card("b",deadline="2030-01-04")
+        def run_at(when, rows, hist):
+            with patch.object(job_catalog,"today",return_value=when[:10]), patch.object(job_catalog,"now",return_value=when):
+                report, history = self.scan(Mock(return_value={"results":rows}),hist)
+                dd.save(report,history)
+                return dd.latest(),history
+        one, hist = run_at("2030-01-01 08:00:00",[local],{})
+        two, hist = run_at("2030-01-01 12:00:00",[local,b],hist)
+        self.assertEqual((one["new"],two["new"]), (1,1))
+        self.assertEqual(len(two["daily"]["items"]),2)
+        self.assertEqual(two["daily"]["items"][0]["first_at"],"2030-01-01 08:00:00")
+        three, hist = run_at("2030-01-01 18:00:00",[b],hist)
+        self.assertEqual(three["new"],0)
+        self.assertEqual(len(three["jobs"]),1)
+        digest=three["daily"]
+        self.assertEqual([r["current"] for r in digest["items"]],[False,True])
+        self.assertEqual((digest["remote"],digest["due_soon"],digest["missing_jd"]), (1,1,1))
+        self.assertIn("早前发现", (dd.ROOT/"latest.txt").read_text(encoding="utf8"))
+        four, hist = run_at("2030-01-01 21:00:00",[dict(local,isOpen=False)],hist)
+        self.assertEqual(len(four["daily"]["items"]),1)
+        five, _ = run_at("2030-01-02 08:00:00",[b,card("c")],hist)
+        self.assertEqual([r["title"] for r in five["daily"]["items"]],["数据分析实习生"])
+        self.assertEqual(five["daily"]["items"][0]["url"],card("c")["url"])
+
+    def test_old_report_expiry_does_not_mutate_snapshot(self):
+        self.opts["detail_limit"]=0
+        with patch.object(job_catalog,"today",return_value="2030-04-01"):
+            report, history = self.scan(Mock(return_value={"results":[card("a",deadline="2030-04-01"),
+                                                 card("b",deadline="2030-04-03")]}))
+            dd.save(report,history)
+        path=dd.ROOT/"latest.json"
+        before=path.read_bytes()
+        with patch.object(job_catalog,"today",return_value="2030-04-02"):
+            shown=dd.latest()
+            self.assertEqual(shown,dd.latest())
+        self.assertEqual((shown["expired"],shown["new"],len(shown["daily"]["items"])), (1,1,1))
+        self.assertEqual(shown["jobs"][0]["checks"],["1 天后截止"])
+        self.assertEqual(path.read_bytes(),before)
+
+    def test_missing_known_jd_preview_only(self):
+        key = job_catalog.prepare_item(dict(card(),provider="shixiseng",source_job_id="one"))["job_id"]
+        with closing(job_catalog.connect()) as db, db:
+            db.execute("INSERT INTO jobs(job_id, first_seen_at, created_at, updated_at) VALUES (?,'','','')",(key,))
+            db.execute("INSERT INTO job_sources(job_id,provider,source_job_id) VALUES (?,'shixiseng','one')",(key,))
+        read=Mock(side_effect=[{"results":[card()]},{"id":"one","description":"本科及以上，每周需到岗3天，实习至少半年，每日薪资180元"},
+                               {"results":[card()]}])
+        first,hist=self.scan(read)
+        j=first["jobs"][0]
+        self.assertEqual((j["jd_source"],j["months"],j["salary"],j["missing_fields"]),("detail",6,"180元/天",[]))
+        self.assertEqual((first["new"], first["known"]), (0,1))
+        again,_=self.scan(read,hist)
+        self.assertEqual((again["jobs"][0]["jd_source"],read.call_count), ("cache",3))
+        self.assertEqual(job_catalog.get_job(key,read_only=True)["jd_text"],"")
+
+    def test_closed_detail_not_revived_by_budget_or_access_failure(self):
+        read = Mock(side_effect=[{"results":[card()]},{"id":"one","description":"岗位已招满"}])
+        first, hist = self.scan(read)
+        self.assertFalse(first["jobs"])
+        self.opts["detail_limit"]=0
+        second, hist = self.scan(Mock(return_value={"results":[card()]}),hist)
+        self.assertFalse(second["jobs"])
+        self.opts["detail_limit"]=1
+        third, _ = self.scan(Mock(side_effect=[{"results":[card(isOpen=True)]}, RuntimeError("HTTP 403")]),hist)
+        self.assertEqual(third["jobs"][0]["jd_source"],"failed")
+        self.assertEqual(third["runs"][0]["status"],"partial")
+        self.assertEqual(third["filtered"],{})
+
     def test_snapshot_incremental(self):
         read = Mock(side_effect=[{"results": [card(), card(), card("two")]},
                                 {"id": "one", "description": "A"}, {"id": "two", "description": "B"},

@@ -17,13 +17,15 @@ def load_profile(path: Path | None = None) -> dict[str, Any]:
     p = path or config.PROFILE_JSON
     if not p.exists():
         raise ProfileError(f"profile.json 不存在: {p}（先根据 automation/profile/README.md 生成）")
-    with open(p, encoding="utf-8") as f:
+    with open(p, encoding="utf-8-sig") as f:
         data = json.load(f)
+    if not isinstance(data, dict):
+        raise ProfileError("profile.json 需要一个 JSON 对象")
     # 用户在本机求职控制台中明确补充的表单事实单独保存，避免自动改写用于
     # 生成简历的叙述性源文件。加载时深度合并，使后续站点适配器立即可用。
     if path is None and config.SUPPLEMENTAL_PROFILE_JSON.exists():
         try:
-            with open(config.SUPPLEMENTAL_PROFILE_JSON, encoding="utf-8") as f:
+            with open(config.SUPPLEMENTAL_PROFILE_JSON, encoding="utf-8-sig") as f:
                 supplemental_payload = json.load(f)
             data = _deep_merge(data, supplemental_payload.get("fields", {}))
             for field_path, value in supplemental_payload.get("values", {}).items():
@@ -31,9 +33,12 @@ def load_profile(path: Path | None = None) -> dict[str, Any]:
         except Exception as e:
             raise ProfileError(f"supplemental_profile.json 无法读取: {e}") from e
     # 红线：无论补充文件内容如何，证件号都不能从磁盘进入自动填表数据。
-    data.setdefault("identity", {}).setdefault("id_card", {})["value"] = None
-    if "identity" not in data or not data["identity"].get("name"):
-        raise ProfileError("profile.json 缺少 identity.name")
+    identity = data.get("identity")
+    if not isinstance(identity, dict) or not isinstance(identity.get("name"), str) or not identity["name"].strip():
+        raise ProfileError("profile.json 缺少有效的 identity.name")
+    if not isinstance(identity.setdefault("id_card", {}), dict):
+        raise ProfileError("profile.json 中 identity.id_card 格式有误")
+    identity["id_card"]["value"] = None
     return data
 
 

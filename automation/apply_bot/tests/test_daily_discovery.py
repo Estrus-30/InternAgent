@@ -53,6 +53,21 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(dd.latest()["jobs"][0]["work_mode"], "可远程")
         self.assertEqual(path.read_text(encoding="utf8"), original)
 
+    def test_manual_search_recovers_damaged_report(self):
+        dd.ROOT.mkdir()
+        path = dd.ROOT / "latest.json"
+        path.write_bytes(b'{"jobs":')
+        with self.assertRaises(dd.InvalidReport):
+            dd.latest()
+        with patch.object(dd, "fetch", side_effect=RuntimeError("offline")):
+            with self.assertRaises(RuntimeError):
+                dd.run({}, Mock())
+        self.assertEqual(path.read_bytes(), b'{"jobs":')
+        with patch.object(dd, "fetch", return_value={"results": []}):
+            dd.run({}, Mock())
+        self.assertEqual(dd.latest()["jobs"], [])
+        self.assertEqual(next(dd.ROOT.glob("latest-damaged-*.json")).read_bytes(), b'{"jobs":')
+
     def test_empty_db_and_multiple_sources(self):
         config.APPLICATION_DB.touch()
         self.assertEqual(dd.existing(), (set(), set()))

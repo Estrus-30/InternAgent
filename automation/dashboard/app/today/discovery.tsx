@@ -20,6 +20,7 @@ export function Discovery() {
   const [data, setData] = useState<DiscoveryResponse>();
   const [task, setTask] = useState<TaskInfo>();
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [tab, setTab] = useState(0);
   const [mode, setMode] = useState("");
@@ -56,10 +57,11 @@ export function Discovery() {
         const [value, queue] = await Promise.all([api.discovery(), api.tasks()]);
         if (!live) return;
         setData(value);
+        setLoadError("");
         const active = queue.tasks.find(t => t.kind === "discover_preview" && ["running", "queued"].includes(t.status));
         if (active) setTask(active);
       } catch (err) {
-        if (live) setError(err instanceof ApiError && err.status === 404
+        if (live) setLoadError(err instanceof ApiError && err.status === 404
           ? "当前服务未提供私人简报。请确认处于本机模式，并在方便时重启后端加载新版。"
           : "暂时无法读取本机简报，请检查数据服务。");
       }
@@ -83,6 +85,7 @@ export function Discovery() {
         const value = await api.discovery();
         if (!live) return;
         setData(value);
+        setLoadError("");
         setTab(0);
         setMode("");
         setRoute("");
@@ -135,9 +138,9 @@ export function Discovery() {
         </button>
       </div>
     </div>
-    <div role="status">{error || task?.progress?.at(-1)?.message}</div>
-    {!data && !error && <Skeleton rows={2} />}
-    {data && !report && <section className="card">
+    <div role="status">{loadError || error || task?.progress?.at(-1)?.message || data?.warning}</div>
+    {!data && !loadError && !error && <Skeleton rows={2} />}
+    {data && !report && !data.warning && <section className="card">
       <h3 className="h3">开始第一次搜索</h3>
       <ol className={styles.steps}>
         <li><strong>设置求职偏好</strong><p>选择岗位方向、城市和招聘来源。</p></li>

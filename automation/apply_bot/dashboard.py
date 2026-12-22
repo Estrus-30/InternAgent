@@ -301,16 +301,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if path.endswith("/preferences"):
                     self._send(200, daily_discovery.preferences())
                     return
-                report = _report_with_routes(daily_discovery.latest())
-                last_search = discovery_runtime.recent(daily_discovery.ROOT, job_tasks.last_discovery())
+                warnings = []
+                try:
+                    report = _report_with_routes(daily_discovery.latest())
+                except daily_discovery.InvalidReport as exc:
+                    report = None
+                    warnings.append(str(exc))
+                last_search = job_tasks.last_discovery()
+                try:
+                    last_search = discovery_runtime.recent(daily_discovery.ROOT, last_search)
+                except ValueError as exc:
+                    warnings.append(str(exc))
                 saved = []
                 if report and report.get("jobs"):
                     known, _ = daily_discovery.existing()
                     saved = [j["job_id"] for j in report["jobs"] if j["job_id"] in known]
-                self._send(200, {"report": report,
+                self._send(200, {"report": report, "warning": " ".join(warnings),
                                  "saved": saved,
                                  "search_running": last_search.get("status") == "running",
-                                 "schedule": daily_discovery.schedule_status(
+                                 "schedule": None if warnings else daily_discovery.schedule_status(
                                      getattr(self.server, "daily_at", None), daily_discovery.datetime.now(),
                                      report, last_search),
                                  "campus_index": daily_discovery.campus_index(report),
@@ -605,9 +614,10 @@ def run(api_port: int = 8765, frontend_port: int = 4173, *, api_only: bool = Fal
         return 2
     dashboard_dir = config.AUTOMATION_DIR / "dashboard"
     next_cli = dashboard_dir / "node_modules/next/dist/bin/next"
+    standalone = prod and (dashboard_dir / "server.js").is_file()
     node = shutil.which("node")
     if not api_only:
-        if not node or not next_cli.is_file():
+        if not node or (not standalone and not next_cli.is_file()):
             print("网页依赖未就绪，请在项目根目录运行 python start.py --install")
             return 2
         if prod and not (dashboard_dir / ".next/BUILD_ID").is_file():
@@ -661,6 +671,9 @@ def run(api_port: int = 8765, frontend_port: int = 4173, *, api_only: bool = Fal
         return 0
 
     script = "start" if prod else "dev"
+    command = [node, str(next_cli), script, "--hostname", "127.0.0.1", "--port", str(frontend_port)]
+    if standalone:
+        command = [node, str(dashboard_dir / "server.js")]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     frontend_url = f"http://127.0.0.1:{frontend_port}/"
@@ -677,9 +690,10 @@ def run(api_port: int = 8765, frontend_port: int = 4173, *, api_only: bool = Fal
     process = None
     try:
         process = subprocess.Popen(
-            [node, str(next_cli), script, "--hostname", "127.0.0.1", "--port", str(frontend_port)],
+            command,
             cwd=dashboard_dir, stdin=subprocess.DEVNULL if managed else None,
-            env={**os.environ, "NEXT_PUBLIC_API_BASE": f"http://127.0.0.1:{api_port}",
+            env={**os.environ, "HOSTNAME": "127.0.0.1", "PORT": str(frontend_port),
+                 "NEXT_PUBLIC_API_BASE": f"http://127.0.0.1:{api_port}",
                  "NEXT_TELEMETRY_DISABLED": "1"},
         )
         if not _wait_for_frontend(target, process, stop=stop):

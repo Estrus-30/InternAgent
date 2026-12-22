@@ -2,13 +2,23 @@
 
 把分散在招聘平台和企业官网的实习机会整理到一个看板里。按方向、城市和实习条件搜索，集中查看新增岗位、职位描述和申请进度。
 
-**Windows 10 / 11 与 macOS** · **本地运行** · **逐岗确认投递** · [下载源码 ZIP](https://github.com/Estrus-30/InternAgent/archive/refs/heads/main.zip) · [功能指南](automation/README.md)
+**[下载 Windows 安装包 · v0.2.0 · 79.2 MiB](https://github.com/Estrus-30/InternAgent/releases/download/v0.2.0/InternAgent-Setup-0.2.0-win-x64.exe)**
+
+适用于 Windows 10 / 11 x64，安装后从桌面打开。无需配置 API Key。
+
+[版本说明与校验文件](https://github.com/Estrus-30/InternAgent/releases/tag/v0.2.0) · [下载源码 ZIP](https://github.com/Estrus-30/InternAgent/archive/refs/heads/main.zip) · [功能指南](automation/README.md)
 
 ![InternAgent 岗位看板，包含关键词搜索、城市、远程和混合办公筛选（虚构演示数据）](docs/dashboard.png)
 
 *图中使用虚构的演示数据。真实模式按筛选条件展示结果，大厂和外企优先。演示中的匹配评价和模拟投递只用于体验。*
 
-## 双击打开图形界面
+## Windows 10 / 11 安装包
+
+下载 [InternAgent-Setup-0.2.0-win-x64.exe](https://github.com/Estrus-30/InternAgent/releases/download/v0.2.0/InternAgent-Setup-0.2.0-win-x64.exe) 后，双击安装，再从桌面或开始菜单打开 InternAgent。安装包内置 Python、Node.js 和 Bun，可离线安装。首次安装会创建独立的本机岗位库。用过源码版的用户请保留原目录和数据备份。此版本尚未签名，Windows 可能提示发布者未知。
+
+[安装、升级与构建说明](packaging/windows/README.md)
+
+## 从源码打开图形界面
 
 1. **准备工具**。安装 [Python](https://www.python.org/downloads/)（推荐 3.12，含 Tcl/Tk，Windows 安装时勾选 Add Python to PATH）、[Node.js](https://nodejs.org/)（22.13 或以上，含 npm）和 [Bun](https://bun.sh/)。独立审核浏览器默认使用 [Edge](https://www.microsoft.com/edge/download)。安装后重新打开启动器。
 2. **解压 ZIP**。把整个项目解压到自己有写入权限的固定目录。岗位库保存在这里，升级前请备份。
@@ -16,7 +26,7 @@
 4. **先体验或开始搜索**。点击 **先看演示** 查看虚构岗位，点击左下角 **返回本机看板** 退出演示。搜索无需上传简历、填写个人档案或配置大模型密钥。
 5. **结束使用**。关闭网页后服务仍会运行。任务结束后，在启动窗口点 **停止服务**。下次双击启动文件，点击 **打开求职看板** 即可。
 
-当前发布的是源码版，启动器负责安装项目依赖。Python、Node.js 和 Bun 需要提前安装。不提供手机端或托管网站。
+使用源码 ZIP 时，启动器负责安装项目依赖。Python、Node.js 和 Bun 需要提前安装。不提供手机端或托管网站。
 
 ## 第一次找实习
 

@@ -806,11 +806,32 @@ def campus_index(report=None):
         return None
 
 
+class InvalidReport(ValueError):
+    """允许手动重建最近的简报，保留用于去重的独立历史。"""
+
+
 def latest():
+    try:
+        return _read_latest()
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError) as exc:
+        raise InvalidReport("上次简报损坏。请手动搜索，成功后会备份原文件并生成新简报。") from exc
+
+
+def _read_latest():
     path = ROOT / "latest.json"
     if not path.is_file():
         return None
-    report = json.loads(path.read_text(encoding="utf-8"))
+    report = json.loads(path.read_text(encoding="utf-8-sig"))
+    if report == {}:
+        return None
+    if not isinstance(report, dict) or not isinstance(report.get("jobs"), list):
+        raise ValueError("无效的简报")
+    for key in ("keywords", "cities", "runs"):
+        if not isinstance(report.setdefault(key, []), list):
+            raise ValueError("无效的简报字段")
+    for run in report["runs"]:
+        if not isinstance(run.setdefault("notes", []), list):
+            raise ValueError("无效的来源记录")
     active, unavailable = [], []
     for item in report.get("jobs", []):
         raw = item.setdefault("source_work_mode", item.get("work_mode", ""))
@@ -915,7 +936,13 @@ def run(params, progress, *, index=None):
 
 
 def _run_search(opts, progress, index):
-    old = latest() or {}
+    try:
+        old = latest() or {}
+        damaged = False
+    except InvalidReport:
+        # 定时任务在入队及取得搜索锁时已检查简报。只在用户主动重搜成功后替换。
+        old = {}
+        damaged = True
     path = ROOT / "history.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -937,6 +964,9 @@ def _run_search(opts, progress, index):
         from .local_files import atomic_json
         atomic_json(ROOT / "last-failure.json", {"time": report["time"], "runs": report["runs"]})
         raise RuntimeError("来源均失败，已保留上次简报。请检查来源状态。")
+    if damaged:
+        with NamedTemporaryFile(dir=ROOT, prefix="latest-damaged-", suffix=".json", delete=False) as backup:
+            backup.write((ROOT / "latest.json").read_bytes())
     save(report, history, previous=old)
     return stats
 

@@ -333,7 +333,12 @@ def import_historical_snapshots(db_path: Path | None = None) -> dict[str, int]:
     # 首次安装可以直接搜索。没有本机档案时暂缓学习，不把示例当成用户资料。
     if not config.PROFILE_JSON.is_file():
         return {"runs": 0, "fields": 0}
-    profile = model.load_profile()
+    try:
+        profile = model.load_profile()
+    except (model.ProfileError, OSError, ValueError):
+        # 可选的历史表单学习不能阻断看板启动或本机记录同步。
+        print("个人资料不完整或无法读取，已跳过表单学习。请在填写申请前核对个人资料。")
+        return {"runs": 0, "fields": 0}
     if config.APPLY_LOG.exists():
         try:
             payload = json.loads(config.APPLY_LOG.read_text(encoding="utf-8"))

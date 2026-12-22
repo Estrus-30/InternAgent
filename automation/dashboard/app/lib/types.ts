@@ -243,6 +243,7 @@ export interface DiscoveryPreferences {
 }
 
 export interface DiscoveryResponse {
+  warning?: string;
   search_running?: boolean;
   saved?: string[];
   schedule?: { next: string; message: string };

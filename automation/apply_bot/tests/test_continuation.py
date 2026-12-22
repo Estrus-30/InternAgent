@@ -43,6 +43,19 @@ class Regression(unittest.TestCase):
             with self.assertRaises(model.ProfileError):
                 model.load_fill_profile()
 
+    def test_incomplete_profile_does_not_block_dashboard(self):
+        from apply_bot import form_learning, model
+        with patch.multiple(config, PROFILE_JSON=self.root / "profile.json",
+                            SUPPLEMENTAL_PROFILE_JSON=self.root / "missing.json"):
+            for raw in ("{}", "{", "[]", '{"identity":null}', '{"identity":{"name":" "}}'):
+                config.PROFILE_JSON.write_text(raw, encoding="utf-8")
+                self.assertEqual(form_learning.import_historical_snapshots(), {"runs": 0, "fields": 0})
+                with self.assertRaises((model.ProfileError, ValueError)):
+                    model.load_fill_profile()
+                self.assertEqual(config.PROFILE_JSON.read_text(encoding="utf-8"), raw)
+            config.PROFILE_JSON.write_text('{"identity":{"name":"测试"}}', encoding="utf-8-sig")
+            self.assertEqual(model.load_profile()["identity"]["name"], "测试")
+
     def test_work_modes(self):
         for expected, cases in {
             "可远程": ["可远程", "支持线上实习", "居家办公", "Work from home", "fully remote", "remote internship"],
